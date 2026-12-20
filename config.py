@@ -107,17 +107,17 @@ class Settings:
         ("DL News", "https://dlnews.com/arc/outboundfeeds/rss/", "미국"),
         # UAE
         ("Arabian Business", "https://arabianbusiness.com/feed", "UAE"),
-        # 러너 IP 차단(403/429)이라 구글뉴스 경유
-        ("FinTech News ME", "https://news.google.com/rss/search?q=site%3Afintechnews.ae%20when%3A2d&hl=en-AE&gl=AE&ceid=AE%3Aen", "UAE"),
+        # 403/429 로 막힌 매체. 구글뉴스 우회는 약관상 애매해서 끔 (2026-12-21). 허가 받으면 원래 RSS 로 복구
+        # ("FinTech News ME", "https://news.google.com/rss/search?q=site%3Afintechnews.ae%20when%3A2d&hl=en-AE&gl=AE&ceid=AE%3Aen", "UAE"),
         ("Economy Middle East", "https://economymiddleeast.com/feed", "UAE"),
         ("Gulf News", "https://gulfnews.com/feed", "UAE"),
         # 싱가포르
-        # 러너 IP 차단(403/429)이라 구글뉴스 경유
-        ("FinTech News SG", "https://news.google.com/rss/search?q=site%3Afintechnews.sg%20when%3A1d&hl=en-SG&gl=SG&ceid=SG%3Aen", "싱가포르"),
+        # 403/429 로 막힌 매체. 구글뉴스 우회는 약관상 애매해서 끔 (2026-12-21). 허가 받으면 원래 RSS 로 복구
+        # ("FinTech News SG", "https://news.google.com/rss/search?q=site%3Afintechnews.sg%20when%3A1d&hl=en-SG&gl=SG&ceid=SG%3Aen", "싱가포르"),
         ("Tech in Asia", "https://techinasia.com/feed", "싱가포르"),
         # 베트남
-        # 러너 IP 차단(403/429)이라 구글뉴스 경유
-        ("Vietnam News", "https://news.google.com/rss/search?q=site%3Avietnamnews.vn%20crypto%20OR%20blockchain%20OR%20%22digital%20asset%22%20when%3A2d&hl=en-US&gl=US&ceid=US%3Aen", "베트남"),
+        # 403/429 로 막힌 매체. 구글뉴스 우회는 약관상 애매해서 끔 (2026-12-21). 허가 받으면 원래 RSS 로 복구
+        # ("Vietnam News", "https://news.google.com/rss/search?q=site%3Avietnamnews.vn%20crypto%20OR%20blockchain%20OR%20%22digital%20asset%22%20when%3A2d&hl=en-US&gl=US&ceid=US%3Aen", "베트남"),
         ("VnExpress", "https://vnexpress.net/rss/kinh-doanh.rss", "베트남"),
         # 중국
         ("PANews", "https://panewslab.com/rss.xml", "중국"),
@@ -134,8 +134,8 @@ class Settings:
         ("Blockworks 정책", "https://blockworks.co/feed/category/policy", "해외/규제"),
         # 국내
         ("블록미디어", "https://www.blockmedia.co.kr/feed", "국내"),
-        # 러너 IP 차단(403/429)이라 구글뉴스 경유
-        ("토큰포스트", "https://news.google.com/rss/search?q=site%3Atokenpost.kr%20when%3A1d&hl=ko&gl=KR&ceid=KR%3Ako", "국내"),
+        # 403/429 로 막힌 매체. 구글뉴스 우회는 약관상 애매해서 끔 (2026-12-21). 허가 받으면 원래 RSS 로 복구
+        # ("토큰포스트", "https://news.google.com/rss/search?q=site%3Atokenpost.kr%20when%3A1d&hl=ko&gl=KR&ceid=KR%3Ako", "국내"),
         ("블록체인투데이", "https://www.blockchaintoday.co.kr/rss/allArticle.xml", "국내"),
         ("금융위원회 보도자료", "http://www.fsc.go.kr/about/fsc_bbs_rss/?fid=0111", "국내"),
         # 블록미디어 ?cat=policy 다시 넣지 말 것. 필터 안 먹어서 같은 기사 두 번 나감 (2026-08-28)
@@ -158,8 +158,8 @@ class Settings:
         ("로이터(규제)",
          "https://news.google.com/rss/search?q=site%3Areuters.com%20crypto%20regulation%20OR%20SEC%20OR%20stablecoin&hl=en-US&gl=US&ceid=US%3Aen",
          "해외"),
-        # 러너 IP 차단(403/429)이라 구글뉴스 경유
-        ("CoinDesk", "https://news.google.com/rss/search?q=site%3Acoindesk.com%20when%3A1d&hl=en-US&gl=US&ceid=US%3Aen", "해외"),
+        # 403/429 로 막힌 매체. 구글뉴스 우회는 약관상 애매해서 끔 (2026-12-21). 허가 받으면 원래 RSS 로 복구
+        # ("CoinDesk", "https://news.google.com/rss/search?q=site%3Acoindesk.com%20when%3A1d&hl=en-US&gl=US&ceid=US%3Aen", "해외"),
         ("Bitcoin.com", "https://news.bitcoin.com/feed/", "해외"),
         ("CryptoSlate", "https://cryptoslate.com/feed/", "해외"),
         ("Cointelegraph", "https://cointelegraph.com/rss", "해외"),
