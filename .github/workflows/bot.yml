@@ -1,0 +1,223 @@
+name: crypto-news-bot
+
+on:
+  schedule:
+    # 루프 재시작용 (폴링 주기 아님). 무료 cron 은 best-effort라 */10 걸어도 간격 중앙값 42분
+    # 3시간으로 늘렸다가 체인 끊기고 3시간 멈춤. 30분 유지
+    # :00/:30 은 몰려서 9/39. 루프 중 들어온 예약이 cancelled 로 남는 건 정상
+    - cron: "9,39 * * * *"
+
+  # 부팅용. cron 은 정시에 안 와서 push 로 바로 띄움
+  # 발행 이력 커밋은 [skip ci] 라 자기 재실행 안 됨. 빼면 무한 루프
+  push:
+    branches: [main]
+
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "실행 모드"
+        type: choice
+        default: poll
+        options: [poll, digest]
+
+# botstate.sqlite3 꼬임 방지. cancel-in-progress 는 false 유지 (대기 중인 실행이 이어받음)
+concurrency:
+  group: crypto-news-bot
+  cancel-in-progress: false
+
+permissions:
+  contents: write   # 상태 DB 커밋용
+
+jobs:
+  poll:
+    runs-on: ubuntu-latest
+    # 6시간 상한 전에 LOOP_SECONDS(5h30m)로 자체 종료
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      # GitHub 파일 한도 100MB 때문에 루프 시작 전 오래된 중복키 정리 (11-23 부터 푸시 실패)
+      # 12h/48h 나이 제한에 걸리는 키라 동작 영향 없음. 날짜 없는 거래소 공지(~공지)는 제외
+      - name: 상태 DB 정리
+        run: |
+          python -c "import sqlite3,time; c=sqlite3.connect('botstate.sqlite3'); t=time.time()-60*86400; a=c.execute(\"DELETE FROM seen WHERE published_at < ? AND source NOT LIKE '%공지'\",(t,)).rowcount; b=c.execute(\"DELETE FROM seen_urls WHERE first_seen < ? AND source NOT LIKE '%공지'\",(t,)).rowcount; c.commit(); c.execute('VACUUM'); c.close(); print('seen -%d, seen_urls -%d' % (a,b))" || echo "  [경고] DB 정리 실패 — 그대로 진행"
+          ls -l botstate.sqlite3
+
+      - name: 상시 폴링 루프
+        env:
+          PYTHONUNBUFFERED: "1"   # 없으면 로그가 버퍼에 갇혀 취소 시 아무것도 안 남는다
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-3.1-flash-lite' }}
+          # 없으면 위 키 공용 (발행 한도 같이 깎임)
+          GEMINI_SEARCH_API_KEY: ${{ secrets.GEMINI_SEARCH_API_KEY }}
+          ASSISTANT_BOT_TOKEN: ${{ secrets.ASSISTANT_BOT_TOKEN }}
+          ASSISTANT_BOT_USERNAME: ${{ vars.ASSISTANT_BOT_USERNAME }}
+          # 4로 올리면 시장 뉴스까지 잘림 (20건 중 1건). 범위는 prompts 쪽 주제로 거름
+          MIN_IMPORTANCE: ${{ vars.MIN_IMPORTANCE || '3' }}
+          POLICY_MIN_IMPORTANCE: ${{ vars.POLICY_MIN_IMPORTANCE || '3' }}
+          MAX_AGE_HOURS: ${{ vars.MAX_AGE_HOURS || '12' }}
+          USE_TOPICS: "true"
+          # 1: 기록만 (docs/prefilter_audit.jsonl), 0: 실제 차단. 로그 보고 바꿀 것
+          PREFILTER_AUDIT_ONLY: ${{ vars.PREFILTER_AUDIT_ONLY || '1' }}
+
+          # 폴링 1회 상한(초). 회당 요약 건수도 이걸로 정해짐. 진짜 상한은 무료 일일 한도 560건
+          # 60 이면 한도 걸린 모델 60초 쉬는 동안 아무것도 못 함 (2026-08-29). 150 유지
+          RUN_BUDGET_SEC: ${{ vars.RUN_BUDGET_SEC || '150' }}
+
+          # 소스 60여 곳이라 너무 짧으면 차단당함
+          POLL_INTERVAL_SEC: ${{ vars.POLL_INTERVAL_SEC || '1200' }}
+          # 긴급 레인 (지표/FOMC, 소스 3곳)
+          URGENT_INTERVAL_SEC: ${{ vars.URGENT_INTERVAL_SEC || '300' }}
+          # Global Macro 시끄러우면 2 (하루 53건 -> 10건 내외)
+          TE_MIN_IMPORTANCE: ${{ vars.TE_MIN_IMPORTANCE || '1' }}
+          # 1로 내리면 하루 30건 넘음
+          TE_CAL_MIN_IMPORTANCE: ${{ vars.TE_CAL_MIN_IMPORTANCE || '2' }}
+          TE_CAL_FRESH_MIN: ${{ vars.TE_CAL_FRESH_MIN || '45' }}
+          # timeout-minutes(350) 보다 짧아야 함
+          LOOP_SECONDS: ${{ vars.LOOP_SECONDS || '19800' }}
+          MODE: ${{ github.event.inputs.mode }}
+        run: |
+          set -u
+
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # 매 폴링마다 커밋. 중간 취소돼도 기록 남아야 중복 발행 안 함
+          # 플래그는 브리핑 나간 회차 표시용
+          DIGEST_FLAG=/tmp/digest_published
+
+          save_state() {
+            # 브리핑 회차만 사람 계정 (기여 그래프용). 동작과는 무관
+            if [[ -f "$DIGEST_FLAG" ]]; then
+              git config user.name  "programmerSon717"
+              git config user.email "73008892+programmerSon717@users.noreply.github.com"
+              MSG="digest: $(TZ=Asia/Seoul date '+%m-%d %H시') 브리핑 [skip ci]"
+              rm -f "$DIGEST_FLAG"
+            else
+              git config user.name  "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              MSG="chore: 발행 이력 갱신 [skip ci]"
+            fi
+            if [[ -z "$(git status --porcelain botstate.sqlite3 docs)" ]]; then
+              echo "  [상태] 새 발행 없음 — 커밋 생략"
+              return
+            fi
+            git add botstate.sqlite3 docs
+            git commit -q -m "$MSG"
+            # rebase 멈춘 채 두면 이후 commit 전부 실패. abort 빼지 말 것
+            if ! git pull -q --rebase --autostash; then
+              git rebase --abort 2>/dev/null || true
+              echo "  [상태] rebase 실패 — 되돌리고 다음 회차에 재시도"
+            fi
+            if git push -q; then
+              echo "  [상태] 발행 이력 커밋·푸시 완료"
+            else
+              echo "  [상태] 푸시 실패 — 다음 회차에 재시도"
+            fi
+          }
+
+          LOOP_END=$(( $(date +%s) + LOOP_SECONDS ))
+          ROUND=0
+
+          while :; do
+            ROUND=$(( ROUND + 1 ))
+            echo "::group::폴링 #${ROUND}  ($(TZ=Asia/Seoul date '+%m-%d %H:%M KST'))"
+
+            python main.py --once || echo "  [경고] 폴링 실패 — 다음 회차로 넘어간다"
+
+            # 매시 첫 회차만. 중복은 digest_log 가 막지만 호출 아끼려고
+            MIN=$(TZ=Asia/Seoul date +%-M)
+            if [[ "$MODE" == "digest" || "$MIN" -lt 20 ]]; then
+              # 로그 grep 은 문구 바뀌면 조용히 깨짐. 행 수로 비교
+              OV_BEFORE=$(python tools/overview_count.py)
+              python main.py --digest || echo "  [경고] 다이제스트 실패"
+              OV_AFTER=$(python tools/overview_count.py)
+              if [[ "$OV_AFTER" -gt "$OV_BEFORE" ]]; then
+                touch "$DIGEST_FLAG"
+                echo "  [브리핑] 총괄 브리핑 발행 — 이번 커밋은 사람 이름으로 남긴다"
+              fi
+            fi
+
+            # 출력 버렸다가 상태판 조용히 멈춘 적 있음. 실패 사유는 남길 것
+            python admin/snapshot.py --write 2>&1 | tail -2 || echo "  [경고] 상태판 갱신 실패"
+            python admin/build_docs.py 2>&1 | tail -1 || echo "  [경고] 문서 갱신 실패"
+            save_state
+            echo "::endgroup::"
+
+            NEXT=$(( $(date +%s) + POLL_INTERVAL_SEC ))
+            if [[ $NEXT -ge $LOOP_END ]]; then
+              echo "루프 종료 — 전체 스윕 ${ROUND}회 완료. 다음 실행이 이어받는다."
+              break
+            fi
+
+            # 스윕 사이 빈 시간은 긴급 레인 (지표는 20분 늦으면 의미 없음)
+            WAITED=0
+            while [[ $WAITED -lt $POLL_INTERVAL_SEC ]]; do
+              SLEEP=$URGENT_INTERVAL_SEC
+              LEFT=$(( POLL_INTERVAL_SEC - WAITED ))
+              [[ $SLEEP -gt $LEFT ]] && SLEEP=$LEFT
+
+              # 남은 시간 sleep 빼면 --answer 즉시 종료 시 while 이 헛돌며 API 태움
+              T0=$(date +%s)
+              python main.py --answer --seconds "$SLEEP" \
+                || echo "  [경고] 자료검색 실패 — 다음 회차로"
+              REST=$(( SLEEP - ($(date +%s) - T0) ))
+              [[ $REST -gt 0 ]] && sleep "$REST"
+
+              WAITED=$(( WAITED + SLEEP ))
+              [[ $(date +%s) -ge $LOOP_END ]] && break
+              echo "::group::긴급 레인  ($(TZ=Asia/Seoul date '+%H:%M KST'))"
+              python main.py --urgent || echo "  [경고] 긴급 레인 실패 — 다음 회차로"
+              save_state
+              echo "::endgroup::"
+            done
+          done
+
+      - name: 다음 루프 예약 (자체 체인)
+        # 24시간 가동은 이 체인이 메인, cron 은 보조 (2026-08-28 cron 10시간 무발화)
+        # GITHUB_TOKEN 으로는 워크플로 못 띄움. PAT(WORKFLOW_PAT) 필수
+        # 멈추려면 Disable workflow. 실행 하나 취소로는 안 멈춤
+        if: always()
+        env:
+          PAT: ${{ secrets.WORKFLOW_PAT }}
+        run: |
+          if [[ -z "${PAT:-}" ]]; then
+            echo "WORKFLOW_PAT 없음 — 자체 체인 생략. cron 이 깨워주기를 기다린다."
+            exit 0
+          fi
+          CODE=$(curl -s -o /tmp/dispatch.txt -w '%{http_code}' -X POST             -H "Accept: application/vnd.github+json"             -H "Authorization: Bearer ${PAT}"             -H "X-GitHub-Api-Version: 2022-11-28"             "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/bot.yml/dispatches"             -d '{"ref":"main"}')
+          if [[ "$CODE" == "204" ]]; then
+            echo "✅ 다음 루프 예약 완료 — 이 job 이 끝나는 즉시 이어서 시작한다"
+          else
+            echo "⚠️ 다음 루프 예약 실패 (HTTP $CODE) — cron 이 대신 깨우기를 기다린다"
+            cat /tmp/dispatch.txt || true
+          fi
+
+      - name: 발행 이력 저장 (마무리)
+        # 중간 취소/실패 대비
+        if: always()
+        run: |
+          if [[ -n "$(git status --porcelain botstate.sqlite3 docs)" ]]; then
+            if [[ -f /tmp/digest_published ]]; then
+              git config user.name  "programmerSon717"
+              git config user.email "73008892+programmerSon717@users.noreply.github.com"
+            else
+              git config user.name  "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            fi
+            git add botstate.sqlite3 docs
+            git commit -m "chore: 발행 이력 갱신 [skip ci]"
+            git pull --rebase --autostash || true
+            git push
+          else
+            echo "새 발행 없음 — 커밋 생략"
+          fi

@@ -1,0 +1,606 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CryptoNews 봇 콘솔</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><text y='13' font-size='13'>🛰</text></svg>">
+<style>
+:root{
+  --paper:#FBFAF7; --surface:#FFFFFF; --sunk:#F3F1EC;
+  --ink:#14161C; --ink-2:#4A4F5C; --ink-3:#7C818E;
+  --rule:#E3E0D8; --rule-2:#CFCBC0;
+  --patina:#2F7A6F; --ok:#3F7A3A; --warn:#9A6A0C; --bad:#A33A32;
+  --ok-bg:#EAF2E8; --warn-bg:#F7EFDD; --bad-bg:#F7E9E7;
+  --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+  --sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --paper:#0F1218; --surface:#171B23; --sunk:#12161D;
+  --ink:#E8EAF0; --ink-2:#A7AEBD; --ink-3:#767E8F;
+  --rule:#262C38; --rule-2:#333B4A;
+  --patina:#5FB3A4; --ok:#6FB765; --warn:#D2A03F; --bad:#E0736A;
+  --ok-bg:#152318; --warn-bg:#2A2113; --bad-bg:#2A1715;
+}}
+:root[data-theme="dark"]{
+  --paper:#0F1218; --surface:#171B23; --sunk:#12161D;
+  --ink:#E8EAF0; --ink-2:#A7AEBD; --ink-3:#767E8F;
+  --rule:#262C38; --rule-2:#333B4A;
+  --patina:#5FB3A4; --ok:#6FB765; --warn:#D2A03F; --bad:#E0736A;
+  --ok-bg:#152318; --warn-bg:#2A2113; --bad-bg:#2A1715;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font-family:var(--sans);font-size:15px;line-height:1.55;-webkit-font-smoothing:antialiased}
+.wrap{max-width:1100px;margin:0 auto;padding:24px 20px 72px;display:flex;flex-direction:column;gap:24px}
+h1,h2{margin:0;font-weight:640;text-wrap:balance}
+a{color:var(--patina)}
+nav{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:13px}
+nav a{padding:5px 10px;border:1px solid var(--rule);border-radius:2px;text-decoration:none;color:var(--ink-2)}
+nav a[aria-current]{border-color:var(--patina);color:var(--patina)}
+nav .sp{margin-left:auto}
+.eyebrow{font-family:var(--mono);font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--ink-3)}
+.mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.verdict{display:flex;flex-wrap:wrap;align-items:baseline;gap:14px 22px;padding:20px 22px;
+  border:1px solid var(--rule);border-radius:3px;background:var(--surface);border-left:4px solid var(--state,var(--ink-3))}
+.verdict h1{font-size:26px;letter-spacing:-.015em}
+.metrics{display:flex;flex-wrap:wrap;gap:6px 26px;margin-left:auto}
+.metric{display:flex;flex-direction:column}
+.metric b{font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:19px;font-weight:600}
+.metric span{font-family:var(--mono);font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-3)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:18px}
+.panel{border:1px solid var(--rule);border-radius:3px;background:var(--surface);padding:18px;display:flex;flex-direction:column;gap:12px;min-width:0}
+.panel>header{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
+.panel h2{font-size:14px}
+.note{color:var(--ink-3);font-size:12.5px;line-height:1.5}
+.pill{display:inline-flex;font-family:var(--mono);font-size:11px;padding:2px 7px;border-radius:2px;white-space:nowrap}
+.pill.ok{background:var(--ok-bg);color:var(--ok)}.pill.warn{background:var(--warn-bg);color:var(--warn)}
+.pill.bad{background:var(--bad-bg);color:var(--bad)}.pill.mute{background:var(--sunk);color:var(--ink-3)}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{text-align:left;font-family:var(--mono);font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--ink-3);font-weight:500;padding:0 8px 7px 0;border-bottom:1px solid var(--rule)}
+td{padding:7px 8px 7px 0;border-bottom:1px solid var(--rule);vertical-align:top}
+tr:last-child td{border-bottom:0}
+.scroll{overflow:auto;max-height:420px}
+.bars{display:flex;flex-direction:column;gap:7px}
+.bar{display:grid;grid-template-columns:118px 1fr 46px;align-items:center;gap:10px;font-size:12.5px}
+.bar .track{height:8px;background:var(--sunk);border-radius:1px;overflow:hidden}
+.bar .fill{height:100%;background:var(--patina)}
+.bar .n{font-family:var(--mono);font-variant-numeric:tabular-nums;text-align:right;color:var(--ink-2)}
+.spark{display:flex;align-items:flex-end;gap:3px;height:56px}
+.spark i{flex:1;background:var(--patina);opacity:.85;border-radius:1px 1px 0 0;min-height:2px}
+.spark i.late{background:var(--warn)}
+.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+button,select,input[type=search]{font:inherit;font-size:13px;color:var(--ink);background:var(--surface);border:1px solid var(--rule-2);border-radius:2px;padding:5px 10px}
+button{cursor:pointer}button:hover{border-color:var(--patina);color:var(--patina)}
+:focus-visible{outline:2px solid var(--patina);outline-offset:2px}
+input[type=search]{min-width:180px;flex:1}
+pre{margin:0;background:var(--sunk);border:1px solid var(--rule);border-radius:2px;padding:11px 12px;overflow-x:auto;font-family:var(--mono);font-size:12px;line-height:1.6;color:var(--ink-2)}
+.cmd{display:flex;gap:8px;align-items:flex-start}.cmd pre{flex:1;min-width:0}
+footer{border-top:1px solid var(--rule);padding-top:16px;color:var(--ink-3);font-size:12.5px;display:flex;flex-wrap:wrap;gap:10px 20px;justify-content:space-between}
+#chart{width:100%;height:140px;display:block}
+button.danger{border-color:var(--bad);color:var(--bad)}
+button.danger:hover{background:var(--bad-bg);border-color:var(--bad);color:var(--bad)}
+button.primary{border-color:var(--patina);color:var(--patina)}
+button[disabled]{opacity:.45;cursor:not-allowed}
+.vnow{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:baseline;padding:11px 13px;
+  background:var(--sunk);border:1px solid var(--rule);border-radius:2px;font-size:13px}
+.vnow b{font-family:var(--mono);font-weight:600}
+.vsub{color:var(--ink-2);font-size:12.5px}
+.vfiles{color:var(--ink-3);font-size:11.5px;font-family:var(--mono);margin-top:3px;
+  overflow-wrap:anywhere}
+.live{border:1px solid var(--rule);border-left:3px solid var(--patina);background:var(--sunk);
+  padding:10px 13px;border-radius:2px;font-size:13px;display:flex;gap:10px;align-items:baseline}
+.live .dot{width:7px;height:7px;border-radius:50%;background:var(--patina);flex:none;
+  align-self:center;animation:pulse 1.4s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.25}}
+@media (prefers-reduced-motion:reduce){.live .dot{animation:none}}
+.grass{display:flex;flex-direction:column;gap:12px}
+.count{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px 16px;padding:13px 15px;
+  border:1px solid var(--rule);border-left:3px solid var(--patina);border-radius:2px;
+  background:var(--sunk)}
+.count b{font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:26px;
+  font-weight:600;letter-spacing:-.02em;color:var(--patina)}
+.count .lbl{font-family:var(--mono);font-size:10px;letter-spacing:.12em;
+  text-transform:uppercase;color:var(--ink-3)}
+.isowrap{overflow-x:auto;border:1px solid var(--rule);border-radius:2px;
+  background:var(--sunk);padding:10px}
+#iso{display:block;height:auto}
+.grass-foot{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;
+  font-family:var(--mono);font-size:11px;color:var(--ink-3)}
+.legend{display:flex;align-items:center;gap:5px}
+.legend i{width:11px;height:11px;border-radius:2px;display:block;
+  background:var(--sunk);border:1px solid var(--rule-2)}
+.legend i.l1{background:#9BE9A8;border-color:#9BE9A8}
+.legend i.l2{background:#40C463;border-color:#40C463}
+.legend i.l3{background:#30A14E;border-color:#30A14E}
+.legend i.l4{background:#216E39;border-color:#216E39}
+.err{border:1px solid var(--bad);background:var(--bad-bg);color:var(--bad);padding:12px 14px;border-radius:3px;font-size:13.5px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <nav>
+    <a href="./" aria-current="page">상태</a>
+    <a href="./handoff.html">인수인계</a>
+    <span class="sp"></span>
+    <button id="reload">새로고침</button>
+    <button id="dl">상태 내려받기</button>
+  </nav>
+
+  <div id="boot" class="note">불러오는 중…</div>
+  <div id="app" hidden>
+    <div class="verdict" id="verdict"></div>
+
+    <div class="grid" style="margin-top:24px">
+      <section class="panel">
+        <header><h2>누적 발행 추이</h2><span class="eyebrow" id="hist-label"></span></header>
+        <canvas id="chart"></canvas>
+        <p class="note" id="hist-note"></p>
+      </section>
+      <section class="panel">
+        <header><h2>폴링 리듬</h2><span class="eyebrow" id="rhythm-label"></span></header>
+        <div class="spark" id="spark"></div>
+        <p class="note" id="rhythm-note"></p>
+      </section>
+      <section class="panel">
+        <header><h2>클라우드 실행</h2><span class="eyebrow">최근 8회</span></header>
+        <div class="scroll"><table id="runs"></table></div>
+        <p class="note">cancelled 는 대기열에서 밀려난 것이라 실패 아님. 발행 이력이 쌓이는지로 판단.</p>
+      </section>
+      <section class="panel">
+        <header><h2>탭별 발행</h2><span class="eyebrow" id="cat-total"></span></header>
+        <div class="bars" id="cats"></div>
+      </section>
+    </div>
+
+    <section class="panel" style="margin-top:18px">
+      <header><h2>잔디</h2><span class="eyebrow" id="grass-user"></span></header>
+      <div class="grass">
+        <!-- 카운트다운은 잔디 위 -->
+        <div class="count">
+          <b id="grass-eta">—</b>
+          <span class="lbl">다음 잔디까지</span>
+          <span class="note" id="grass-next"></span>
+        </div>
+        <div class="isowrap"><canvas id="iso"></canvas></div>
+        <div class="grass-foot">
+          <span id="grass-range"></span>
+          <span id="grass-total"></span>
+          <span style="flex:1"></span>
+          <span class="legend">적음<i></i><i class="l1"></i><i class="l2"></i>
+            <i class="l3"></i><i class="l4"></i>많음</span>
+        </div>
+        <p class="note" id="grass-note"></p>
+      </div>
+    </section>
+
+    <section class="panel" style="margin-top:18px">
+      <header><h2>최근 발행</h2><span class="eyebrow" id="pub-count"></span></header>
+      <div class="controls">
+        <select id="f-cat"><option value="">모든 탭</option></select>
+        <input type="search" id="f-q" placeholder="헤드라인 검색">
+        <button id="f-mirror" data-on="0">미러만</button>
+        <button id="f-reset">초기화</button>
+      </div>
+      <div class="scroll"><table id="pubs"></table></div>
+    </section>
+
+    <section class="panel" style="margin-top:18px">
+      <header><h2>버전 되돌리기</h2><span class="eyebrow" id="v-eyebrow"></span></header>
+      <div class="vnow" id="v-now"></div>
+      <div class="controls">
+        <button id="v-back" class="danger">⏪ 직전 버전으로 되돌리기</button>
+        <button id="v-key">🔑 토큰</button>
+        <span class="note" id="v-auth"></span>
+      </div>
+      <div id="v-live"></div>
+      <div class="scroll"><table id="v-table"></table></div>
+      <p class="note">봇 로직만 되돌린다. 발행 이력 DB, 탭 캐시, 이 콘솔, 인수인계 문서는 그대로 둔다
+        (DB 를 되돌리면 발행한 뉴스가 다시 나가고, 탭 캐시를 되돌리면 탭이 중복 생성됨).<br>
+        누르면 돌고 있는 루프를 취소하고 그 버전으로 되돌린 뒤 봇을 다시 띄운다.
+        되돌린 것도 새 커밋이라 최신으로 돌아올 때도 같은 버튼을 쓴다.</p>
+    </section>
+
+    <section class="panel" style="margin-top:18px">
+      <header><h2>백업과 롤백</h2><span class="eyebrow" id="bk-root"></span></header>
+      <div id="backups"></div>
+      <div class="cmd"><pre id="restore-cmd"></pre><button id="copy">복사</button></div>
+      <p class="note">로컬 폴더만 되돌리면 안 됨. GitHub Actions 시크릿(<code>TELEGRAM_BOT_TOKEN</code>)도 같이 되돌려야 클라우드가 옛 봇으로 돈다.</p>
+    </section>
+
+    <footer>
+      <span>스냅샷 <span class="mono" id="gen"></span> · 히스토리 <span class="mono" id="hist-n"></span>줄</span>
+      <span>봇이 폴링할 때마다 자동 갱신된다</span>
+    </footer>
+  </div>
+</div>
+
+<script>
+const $=s=>document.querySelector(s);
+const el=(t,c,x)=>{const n=document.createElement(t);if(c)n.className=c;if(x!==undefined)n.textContent=x;return n;};
+const hhmm=i=>i?i.slice(5,16).replace('T',' '):'—';
+const agoMin=i=>i?Math.round((Date.now()-new Date(i).getTime())/60000):null;
+const dur=m=>m==null?'—':m<60?`${m}분`:`${Math.floor(m/60)}시간 ${m%60}분`;
+let D=null,H=[];
+
+/* 버전 되돌리기. 실제 작업은 rollback 워크플로가 하고 여기선 호출만 함.
+   public 리포라 토큰은 localStorage 에만 둔다. 파일에 넣지 말 것 */
+const PAT_KEY='cnb_pat';
+const pat=()=>localStorage.getItem(PAT_KEY)||'';
+const repo=()=>D?.repo||'programmerSon717/market-intel-agent';
+
+function setAuthNote(){
+  const has=!!pat();
+  $('#v-auth').textContent=has?'토큰 저장됨 (이 브라우저에만)':'토큰을 넣어야 되돌릴 수 있다';
+  $('#v-auth').style.color=has?'var(--ok)':'var(--ink-3)';
+  $('#v-key').textContent=has?'🔑 토큰 교체':'🔑 토큰 설정';
+}
+
+$('#v-key').onclick=()=>{
+  const cur=pat();
+  const v=prompt(
+    '되돌리기용 GitHub 토큰을 넣어라.\n\n'
+    +'Settings → Developer settings → Personal access tokens → Fine-grained\n'
+    +'  · Repository access: 이 리포만\n'
+    +'  · Permissions: Actions = Read and write\n\n'
+    +'토큰은 이 브라우저에만 저장된다. 리포에는 절대 올라가지 않는다.\n'
+    +'비우고 확인을 누르면 지운다.',
+    cur ? '' : '');
+  if(v===null) return;
+  if(v.trim()) localStorage.setItem(PAT_KEY, v.trim());
+  else localStorage.removeItem(PAT_KEY);
+  setAuthNote();
+};
+
+function live(msg, kind){
+  const box=$('#v-live'); box.replaceChildren();
+  if(!msg) return;
+  if(kind==='err'){ const d=el('div','err',msg); box.append(d); return; }
+  const d=el('div','live'); d.append(el('span','dot'), el('span',null,msg)); box.append(d);
+}
+
+async function gh(path, opts={}){
+  const r=await fetch(`https://api.github.com/repos/${repo()}${path}`,{
+    ...opts,
+    headers:{Accept:'application/vnd.github+json',
+             'X-GitHub-Api-Version':'2022-11-28',
+             ...(pat()?{Authorization:`Bearer ${pat()}`}:{}),
+             ...(opts.headers||{})},
+  });
+  return r;
+}
+
+let watching=false;
+async function watchRollback(){
+  if(watching) return; watching=true;
+  const t0=Date.now();
+  try{
+    while(Date.now()-t0 < 6*60*1000){
+      await new Promise(r=>setTimeout(r,5000));
+      const r=await gh('/actions/workflows/rollback.yml/runs?per_page=1');
+      if(!r.ok) continue;
+      const run=(await r.json()).workflow_runs?.[0];
+      if(!run) continue;
+      if(run.status!=='completed'){ live(`되돌리는 중… (${run.status})`); continue; }
+      if(run.conclusion==='success'){
+        live('되돌리기 완료 — 봇이 새 버전으로 다시 뜬다. 잠시 뒤 새로고침하면 반영된다.');
+      }else{
+        live(`되돌리기 실패 (${run.conclusion}). Actions 탭에서 로그를 봐라: `
+             +`https://github.com/${repo()}/actions/runs/${run.id}`,'err');
+      }
+      return;
+    }
+    live('아직 끝나지 않았다. Actions 탭에서 진행을 확인해라.');
+  } finally { watching=false; }
+}
+
+async function rollbackTo(v){
+  if(!pat()){ alert('먼저 🔑 토큰을 설정해라.'); return; }
+  const ok=confirm(
+    `이 버전으로 되돌린다:\n\n`
+    +`  ${v.when.slice(5,16).replace('T',' ')}  ${v.short}\n  ${v.subject}\n\n`
+    +`되돌리는 것: 봇 로직 (${v.file_count}개 파일 기준)\n`
+    +`그대로 두는 것: 발행 이력 DB · 탭 캐시 · 이 콘솔 · 문서\n\n`
+    +`지금 도는 루프를 취소하고 그 버전으로 봇을 새로 띄운다. 진행할까?`);
+  if(!ok) return;
+  live('되돌리기 요청을 보내는 중…');
+  const r=await gh('/actions/workflows/rollback.yml/dispatches',{
+    method:'POST',
+    body:JSON.stringify({ref:'main',inputs:{target_sha:v.sha,label:v.subject.slice(0,90)}}),
+  });
+  if(r.status===204){ live('요청 접수됨 — 워크플로가 시작되기를 기다리는 중…'); watchRollback(); }
+  else if(r.status===401||r.status===403){ live('토큰이 거부됐다. Actions 쓰기 권한이 있는지 확인해라.','err'); }
+  else if(r.status===404){ live('워크플로를 찾을 수 없다. rollback.yml 이 main 에 올라가 있어야 한다.','err'); }
+  else { live(`요청 실패 (HTTP ${r.status}) — ${(await r.text()).slice(0,160)}`,'err'); }
+}
+
+function renderVersions(){
+  const vs=D.versions||[];
+  setAuthNote();
+  const cur=vs.find(v=>v.current)||vs[0];
+  const prev=vs[vs.indexOf(cur)+1];
+
+  $('#v-eyebrow').textContent=`${vs.length}개 버전`;
+  const now=$('#v-now'); now.replaceChildren();
+  if(cur){
+    now.append(el('span','eyebrow','지금 적용 중'),
+               el('b',null,cur.short),
+               el('span',null,cur.subject),
+               el('span','vsub',hhmm(cur.when)));
+  } else now.append(el('span','note','버전 정보가 없다.'));
+
+  const back=$('#v-back');
+  back.disabled=!prev;
+  back.title=prev?`${prev.short} — ${prev.subject}`:'되돌릴 이전 버전이 없다';
+  back.onclick=()=>prev&&rollbackTo(prev);
+
+  const t=$('#v-table'); t.replaceChildren();
+  const hr=el('tr'); ['시각','무엇이 바뀐 버전인가','커밋',''].forEach(x=>hr.append(el('th',null,x)));
+  t.append(hr);
+  vs.forEach(v=>{
+    const tr=el('tr');
+    tr.append(el('td','mono',hhmm(v.when)));
+    const c=el('td');
+    const line=el('div');
+    line.append(el('span',null,v.subject));
+    if(v.current) line.append(' ',el('span','pill ok','현재'));
+    if(v.revert)  line.append(' ',el('span','pill warn','되돌림'));
+    c.append(line);
+    if(v.note) c.append(el('div','vsub',v.note));
+    c.append(el('div','vfiles',v.files.join(' · ')+(v.file_count>v.files.length?` 외 ${v.file_count-v.files.length}개`:'')));
+    tr.append(c, el('td','mono',v.short));
+    const a=el('td');
+    if(v.current){ a.append(el('span','pill mute','적용 중')); }
+    else{ const b=el('button',null,'적용'); b.onclick=()=>rollbackTo(v); a.append(b); }
+    tr.append(a);
+    t.append(tr);
+  });
+}
+
+/* 잔디. 페이지 안에서만 돎 (봇과 무관). 데이터는 공개 기여 API 에서 직접 받음
+   폴링 커밋은 github-actions[bot] 이라 안 찍히고 총괄 브리핑 회차만 noreply 주소로 커밋 */
+const GH_USER = 'programmerSon717';
+
+/* 브리핑은 KST 매시 첫 폴링(분 < 20). 다음 정시 = 다음 심기 */
+function nextPlanting(){
+  const now = new Date();
+  const kst = new Date(now.getTime() + (now.getTimezoneOffset() + 540) * 60000);
+  const next = new Date(kst);
+  next.setMinutes(0, 0, 0);
+  next.setHours(next.getHours() + 1);
+  return {ms: next - kst, at: next};
+}
+
+function tickGrass(){
+  const {ms, at} = nextPlanting();
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const hh = String(Math.floor(s / 3600)).padStart(2, '0');
+  const mm = String(Math.floor(s % 3600 / 60)).padStart(2, '0');
+  const ss = String(s % 60).padStart(2, '0');
+  $('#grass-eta').textContent = `${hh}:${mm}:${ss}`;
+  $('#grass-next').textContent =
+    `${String(at.getHours()).padStart(2,'0')}시 브리핑 발행 시점 (KST) · 실제 커밋은 그 뒤 20분 안`;
+}
+
+/* 아이소메트릭 잔디. 371칸 x 3면이라 DOM 말고 canvas 로 */
+const ISO = {
+  tw: 15, th: 8,        // 타일 폭/높이 (2:1)
+  unit: 7,              // 단계당 높이
+  base: 3,              // 0건인 날 두께
+  top:  ['#2A313C', '#9BE9A8', '#40C463', '#30A14E', '#216E39'],
+  left: ['#222833', '#6FB97C', '#2E9A4C', '#22803D', '#18542B'],
+  right:['#1C222B', '#579463', '#237A3C', '#1A6630', '#114220'],
+};
+
+function drawCalendar(days){
+  const cv = document.getElementById('iso');
+  if (!cv || !days.length) return;
+  const ctx = cv.getContext('2d');
+
+  // 첫 칸 일요일 맞춤
+  const pad = new Date(days[0].date + 'T00:00:00').getDay();
+  const cells = Array(pad).fill(null).concat(days);
+  const cols = Math.ceil(cells.length / 7), rows = 7;
+  const maxH = ISO.base + ISO.unit * 4 + 6;
+
+  const w = (cols + rows) * ISO.tw / 2 + 4;
+  const h = (cols + rows) * ISO.th / 2 + maxH + 4;
+  const dpr = window.devicePixelRatio || 1;
+  cv.width = w * dpr; cv.height = h * dpr;
+  cv.style.width = w + 'px'; cv.style.height = h + 'px';
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+
+  const ox = rows * ISO.tw / 2, oy = maxH;
+  const face = (pts, color) => {
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+    ctx.closePath();
+    ctx.fillStyle = color;
+    ctx.fill();
+  };
+
+  // painter's algorithm. c+r 작을수록 뒤
+  const order = [];
+  for (let c = 0; c < cols; c++)
+    for (let r = 0; r < rows; r++) order.push([c, r]);
+  order.sort((a, b) => (a[0] + a[1]) - (b[0] + b[1]));
+
+  for (const [c, r] of order){
+    const d = cells[c * 7 + r];
+    if (d === undefined) continue;
+    const lv = d ? (d.level || 0) : 0;
+    const z  = d ? (lv ? ISO.base + ISO.unit * lv : ISO.base) : ISO.base;
+    const x  = ox + (c - r) * ISO.tw / 2;
+    const y  = oy + (c + r) * ISO.th / 2;
+    const hw = ISO.tw / 2, hh = ISO.th / 2;
+
+    // 윗면
+    face([[x, y - z], [x + hw, y + hh - z], [x, y + ISO.th - z], [x - hw, y + hh - z]],
+         d ? ISO.top[lv] : '#232A34');
+    // 옆면
+    face([[x - hw, y + hh - z], [x, y + ISO.th - z], [x, y + ISO.th], [x - hw, y + hh]],
+         d ? ISO.left[lv] : '#1B212A');
+    face([[x, y + ISO.th - z], [x + hw, y + hh - z], [x + hw, y + hh], [x, y + ISO.th]],
+         d ? ISO.right[lv] : '#161C24');
+  }
+
+  $('#grass-range').textContent = `${days[0].date} ~ ${days[days.length-1].date}`;
+}
+
+async function loadGrass(){
+  $('#grass-user').textContent = '@' + GH_USER;
+  tickGrass();
+  setInterval(tickGrass, 1000);
+  try{
+    const r = await fetch(`https://github-contributions-api.jogruber.de/v4/${GH_USER}?y=last`);
+    if(!r.ok) throw new Error(r.status);
+    const d = await r.json();
+    const days = (d.contributions || []).filter(x => x.date <= new Date().toISOString().slice(0,10));
+    drawCalendar(days);
+    const total = d.total?.lastYear ?? days.reduce((a,b)=>a+b.count,0);
+    const today = days[days.length-1];
+    $('#grass-total').textContent = `최근 1년 ${total}건 · 오늘 ${today ? today.count : 0}건`;
+    $('#grass-note').textContent =
+      `총괄 브리핑이 나간 회차만 사람 이름으로 커밋한다 — 폴링 커밋(하루 70여 건)까지 `
+      + `사람 이름으로 돌리면 실제 작업이 묻힌다.`;
+  }catch(e){
+    $('#grass-note').textContent =
+      '기여 데이터를 불러오지 못했다(외부 API). 카운트다운은 그대로 동작한다.';
+  }
+}
+
+async function load(){
+  const bust=`?t=${Date.now()}`;
+  const [s,h]=await Promise.all([
+    fetch('status.json'+bust).then(r=>r.ok?r.json():Promise.reject(r.status)),
+    fetch('history.jsonl'+bust).then(r=>r.ok?r.text():'').catch(()=>''),
+  ]);
+  D=s;
+  H=h.split('\n').filter(Boolean).map(l=>{try{return JSON.parse(l)}catch{return null}}).filter(Boolean);
+  render();
+}
+
+function render(){
+  $('#boot').hidden=true; $('#app').hidden=false;
+  const last=D.db.recent?.[0], mins=agoMin(last?.when);
+  const running=(D.actions.runs||[]).some(r=>r.status==='in_progress');
+  let state,word,why;
+  if(mins==null){state='var(--ink-3)';word='기록 없음';why='발행 이력이 비어 있다.';}
+  else if(mins<=45&&running){state='var(--ok)';word='정상 가동';why=`루프가 돌고 있고 마지막 발행이 ${dur(mins)} 전이다.`;}
+  else if(mins<=90){state='var(--warn)';word='느려짐';why=`마지막 발행이 ${dur(mins)} 전이다. 폴링이 밀리고 있다.`;}
+  else{state='var(--bad)';word='멈춤 의심';why=`마지막 발행이 ${dur(mins)} 전이다. 실행 상태와 한도를 확인할 것.`;}
+  const v=$('#verdict');v.replaceChildren();v.style.setProperty('--state',state);
+  const L=el('div');L.append(el('div','eyebrow','CryptoNews 봇 상태'));
+  const h1=el('h1',null,word);h1.style.color=state;L.append(h1,el('div','note',why));
+  const M=el('div','metrics');
+  const add=(n,l)=>{const b=el('div','metric');b.append(el('b',null,n),el('span',null,l));M.append(b);};
+  add(D.db.published??'—','누적 발행');add(D.db.seen??'—','수집');
+  add(D.rhythm.count??0,'이력 커밋');add(running?'가동':'대기','루프');
+  v.append(L,M);
+
+  drawChart();
+
+  const gaps=(D.rhythm.gaps||[]).slice().reverse(),max=Math.max(30,...gaps),sp=$('#spark');
+  sp.replaceChildren();
+  gaps.forEach(g=>{const i=el('i');i.style.height=`${Math.max(4,g/max*56)}px`;if(g>30)i.className='late';i.title=`${g}분`;sp.append(i);});
+  const med=gaps.length?gaps.slice().sort((a,b)=>a-b)[Math.floor(gaps.length/2)]:null;
+  $('#rhythm-label').textContent=med!=null?`중앙값 ${med}분`:'자료 없음';
+  $('#rhythm-note').textContent=med==null?'발행 이력이 아직 없다.':`설정은 전체 스윕 20분 · 긴급 레인 5분. 30분 넘는 막대는 주황이다.`;
+
+  const t=$('#runs');t.replaceChildren();
+  const hr=el('tr');['#','시각','상태','길이','코드'].forEach(x=>hr.append(el('th',null,x)));t.append(hr);
+  (D.actions.runs||[]).slice(0,8).forEach(r=>{
+    const tr=el('tr');tr.append(el('td','mono',r.number),el('td','mono',hhmm(r.when)));
+    const cls=r.status==='in_progress'||r.conclusion==='success'?'ok':r.conclusion==='cancelled'?'mute':r.conclusion?'bad':'mute';
+    const lab=r.status==='in_progress'?'진행 중':['pending','queued'].includes(r.status)?'대기':r.conclusion==='success'?'성공':r.conclusion==='cancelled'?'취소':(r.conclusion||r.status);
+    const td=el('td');td.append(el('span',`pill ${cls}`,lab));tr.append(td);
+    tr.append(el('td','mono',r.status==='completed'?`${r.minutes}분`:'—'),el('td','mono',r.sha));t.append(tr);
+  });
+
+  const tabs=D.tabs||{},nm=k=>(tabs[k]&&tabs[k].name)||k||'(없음)';
+  const bars=(node,ent,f)=>{node.replaceChildren();const mx=Math.max(1,...ent.map(e=>e[1]));
+    ent.forEach(([k,v])=>{const r=el('div','bar');r.append(el('span',null,f?f(k):k));
+      const tr=el('div','track'),fl=el('div','fill');fl.style.width=`${v/mx*100}%`;tr.append(fl);
+      r.append(tr,el('span','n',v));node.append(r);});};
+  const cats=Object.entries(D.db.by_category||{}).sort((a,b)=>b[1]-a[1]);
+  $('#cat-total').textContent=`${cats.length}개 탭`;bars($('#cats'),cats,nm);
+
+  const rows=D.db.recent||[],sel=$('#f-cat');
+  sel.replaceChildren(el('option',null,'모든 탭'));sel.firstChild.value='';
+  [...new Set(rows.map(r=>r.category))].forEach(c=>{const o=el('option',null,nm(c));o.value=c;sel.append(o);});
+  const pt=$('#pubs');
+  const draw=()=>{pt.replaceChildren();
+    const ph=el('tr');['시각','탭','헤드라인','ID'].forEach(x=>ph.append(el('th',null,x)));pt.append(ph);
+    const q=$('#f-q').value.trim().toLowerCase(),cat=sel.value,om=$('#f-mirror').dataset.on==='1';
+    const list=rows.filter(r=>(!cat||r.category===cat)&&(!q||r.headline.toLowerCase().includes(q))&&(!om||r.mirrored));
+    list.forEach(r=>{const tr=el('tr');tr.append(el('td','mono',hhmm(r.when)));
+      const c=el('td');c.append(el('span','pill mute',nm(r.category)));tr.append(c);
+      const hd=el('td');
+      if(r.url){const a=el('a',null,r.headline);a.href=r.url;a.target='_blank';a.rel='noopener';a.style.color='inherit';hd.append(a);}
+      else hd.textContent=r.headline;
+      if(r.mirrored)hd.append(' ',el('span','pill ok','미러'));
+      tr.append(hd,el('td','mono',r.id));pt.append(tr);});
+    $('#pub-count').textContent=`${list.length} / ${rows.length}건`;};
+  sel.onchange=draw;$('#f-q').oninput=draw;
+  $('#f-mirror').onclick=e=>{const b=e.currentTarget;b.dataset.on=b.dataset.on==='1'?'0':'1';b.style.borderColor=b.dataset.on==='1'?'var(--patina)':'';draw();};
+  $('#f-reset').onclick=()=>{sel.value='';$('#f-q').value='';$('#f-mirror').dataset.on='0';$('#f-mirror').style.borderColor='';draw();};
+  draw();
+
+  const b=D.backups||{};$('#bk-root').textContent=b.root||'';
+  const box=$('#backups');box.replaceChildren();
+  const bt=el('table'),bh=el('tr');['백업','용량','절차서','압축본'].forEach(x=>bh.append(el('th',null,x)));bt.append(bh);
+  (b.dirs||[]).forEach(d=>{const tr=el('tr');tr.append(el('td','mono',d.name),el('td','mono',`${d.mb} MB`));
+    const a=el('td');a.append(el('span',`pill ${d.has_restore?'ok':'bad'}`,d.has_restore?'RESTORE.md':'없음'));
+    const c=el('td');c.append(el('span',`pill ${d.has_archive?'ok':'mute'}`,d.has_archive?'tar.gz':'없음'));
+    tr.append(a,c);bt.append(tr);});
+  box.append(bt);
+  if((b.tags||[]).length){const p=el('p','note');p.append('git 태그: '+b.tags.join(', '));box.append(p);}
+  const dir=(b.dirs||[])[0];
+  $('#restore-cmd').textContent=dir?`cd <workspace>\nmv crypto-news-bot crypto-news-bot.broken-$(date +%Y%m%d-%H%M)\ncp -a "${dir.path}/project" crypto-news-bot\ncd crypto-news-bot && python3 -m venv venv && venv/bin/pip install -r requirements.txt`:'# 백업 폴더가 없다';
+
+  renderVersions();
+
+  if(!window._grassOn){ window._grassOn = 1; loadGrass(); }
+
+  $('#gen').textContent=hhmm(D.generated_at)+' KST';
+  $('#hist-n').textContent=H.length;
+}
+
+function drawChart(){
+  const c=$('#chart'),ctx=c.getContext('2d'),dpr=devicePixelRatio||1;
+  const w=c.clientWidth,h=140;c.width=w*dpr;c.height=h*dpr;ctx.scale(dpr,dpr);
+  ctx.clearRect(0,0,w,h);
+  const pts=H.filter(r=>typeof r.published==='number');
+  const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+  if(pts.length<2){ctx.fillStyle=css('--ink-3');ctx.font='12px system-ui';
+    ctx.fillText('점이 2개 이상 쌓이면 그래프가 그려진다',10,24);
+    $('#hist-label').textContent=`${pts.length}점`;
+    $('#hist-note').textContent='봇이 폴링할 때마다 한 점씩 쌓인다.';return;}
+  const xs=pts.map(p=>new Date(p.at).getTime()),ys=pts.map(p=>p.published);
+  const x0=Math.min(...xs),x1=Math.max(...xs),y0=Math.min(...ys),y1=Math.max(...ys);
+  const px=t=>10+(t-x0)/((x1-x0)||1)*(w-20), py=v=>h-18-(v-y0)/((y1-y0)||1)*(h-34);
+  ctx.strokeStyle=css('--rule');ctx.lineWidth=1;
+  for(let i=0;i<=3;i++){const y=18+i*(h-34)/3;ctx.beginPath();ctx.moveTo(10,y);ctx.lineTo(w-10,y);ctx.stroke();}
+  ctx.beginPath();ctx.moveTo(px(xs[0]),py(ys[0]));
+  xs.forEach((t,i)=>ctx.lineTo(px(t),py(ys[i])));
+  ctx.strokeStyle=css('--patina');ctx.lineWidth=2;ctx.stroke();
+  ctx.lineTo(px(xs.at(-1)),h-18);ctx.lineTo(px(xs[0]),h-18);ctx.closePath();
+  ctx.globalAlpha=.12;ctx.fillStyle=css('--patina');ctx.fill();ctx.globalAlpha=1;
+  ctx.beginPath();ctx.arc(px(xs.at(-1)),py(ys.at(-1)),3.5,0,7);ctx.fillStyle=css('--patina');ctx.fill();
+  $('#hist-label').textContent=`${pts.length}점 · ${hhmm(pts[0].at)} ~`;
+  $('#hist-note').textContent=`기간 중 ${ys.at(-1)-ys[0]}건 늘었다. 봇이 폴링할 때마다 한 점씩 쌓인다.`;
+}
+
+$('#reload').onclick=e=>{e.currentTarget.textContent='불러오는 중…';
+  load().then(()=>e.currentTarget.textContent='새로고침')
+        .catch(()=>e.currentTarget.textContent='실패');};
+$('#dl').onclick=()=>{const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([JSON.stringify({status:D,history:H},null,2)],{type:'application/json'}));
+  a.download=`bot-status-${(D?.generated_at||'').slice(0,16).replace(/[:T]/g,'')}.json`;a.click();};
+addEventListener('resize',()=>{if(D)drawChart();});
+load().catch(err=>{$('#boot').className='err';
+  $('#boot').textContent=`상태 파일을 못 읽었다 (${err}). 봇이 아직 한 번도 갱신하지 않았거나, GitHub Pages 가 아직 배포 중이다.`;});
+</script>
+</body>
+</html>

@@ -1,0 +1,145 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 440" width="960" height="440" font-family="Arial, Helvetica, sans-serif">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#444444" />
+    </marker>
+    <marker id="arr-gray" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#888888" />
+    </marker>
+    
+    <g id="octocat">
+      <path fill="#24292E" fill-rule="evenodd" d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0024 12c0-6.63-5.37-12-12-12z" />
+    </g>
+  </defs>
+
+  
+  <rect width="960" height="440" fill="#ffffff" />
+
+  
+  <rect x="20" y="30" width="160" height="360" fill="#f9f9f9" stroke="#999999" stroke-width="1" stroke-dasharray="5,4" />
+  <text x="30" y="48" font-size="11" font-weight="bold" fill="#555555">External Sources</text>
+
+  
+  <g transform="translate(76, 72)">
+    <rect width="48" height="48" rx="8" fill="#F26522" />
+    <circle cx="14" cy="34" r="4.5" fill="#ffffff" />
+    <path d="M 10 23 A 15 15 0 0 1 25 38" fill="none" stroke="#ffffff" stroke-width="4.5" stroke-linecap="round" />
+    <path d="M 10 13 A 25 25 0 0 1 35 38" fill="none" stroke="#ffffff" stroke-width="4.5" stroke-linecap="round" />
+  </g>
+  <text x="100" y="136" text-anchor="middle" font-size="11" font-weight="bold" fill="#222222">RSS Feeds (42)</text>
+  <text x="100" y="149" text-anchor="middle" font-size="10" fill="#666666">CoinDesk, FSC...</text>
+
+  
+  <g transform="translate(76, 178)">
+    <rect width="48" height="48" rx="8" fill="#F3BA2F" />
+    <path d="M24 10 L32 18 L24 26 L16 18 Z M24 22 L32 30 L24 38 L16 30 Z" fill="#ffffff" />
+  </g>
+  <text x="100" y="242" text-anchor="middle" font-size="11" font-weight="bold" fill="#222222">Exchange APIs</text>
+  <text x="100" y="255" text-anchor="middle" font-size="10" fill="#666666">Binance, Bithumb</text>
+
+  
+  <g transform="translate(76, 284)">
+    <rect width="48" height="48" rx="8" fill="#E65100" />
+    <path d="M27 9 L14 26 H24 L21 39 L34 22 H24 Z" fill="#ffffff" />
+  </g>
+  <text x="100" y="348" text-anchor="middle" font-size="11" font-weight="bold" fill="#222222">Urgent / Macro</text>
+  <text x="100" y="361" text-anchor="middle" font-size="10" fill="#666666">TE Calendar, Fed</text>
+
+  
+  <rect x="235" y="30" width="470" height="360" fill="#f0f6fc" stroke="#4a86e8" stroke-width="1.2" stroke-dasharray="6,4" />
+  
+  <use href="#octocat" transform="translate(248, 38) scale(0.85)" />
+  <text x="275" y="53" font-size="12" font-weight="bold" fill="#24292E">GitHub Actions (bot.yml / 5.5h Self-Chain Loop)</text>
+
+  
+  <g transform="translate(290, 96) scale(2.2)">
+    <path d="M11 2 C7 2 7 4 7 4 V6.5 H11.5 V7.5 H5 C5 7.5 2 7.2 2 11.5 C2 15.8 4.8 15.5 4.8 15.5 H6.5 V13.2 C6.5 13.2 6.4 10.5 9.2 10.5 H13.5 C13.5 10.5 16 10.5 16 8 V4.5 C16 4.5 16.4 2 11 2 Z" fill="#3776AB" />
+    <circle cx="9.2" cy="4.4" r="1" fill="#ffffff" />
+    <path d="M11 20 C15 20 15 18 15 18 V15.5 H10.5 V14.5 H17 C17 14.5 20 14.8 20 10.5 C20 6.2 17.2 6.5 17.2 6.5 H15.5 V8.8 C15.5 8.8 15.6 11.5 12.8 11.5 H8.5 C8.5 11.5 6 11.5 6 14 V17.5 C6 17.5 5.6 20 11 20 Z" fill="#FFD43B" />
+    <circle cx="12.8" cy="17.6" r="1" fill="#ffffff" />
+  </g>
+  <text x="314" y="160" text-anchor="middle" font-size="11" font-weight="bold" fill="#222222">main.py (asyncio)</text>
+  <text x="314" y="173" text-anchor="middle" font-size="10" fill="#555555">collectors / prefilter</text>
+
+  
+  <g transform="translate(456, 96)">
+    <rect width="48" height="48" rx="8" fill="#ffffff" stroke="#4285F4" stroke-width="1.5" />
+    <path d="M24 8 C24 18 30 24 40 24 C30 24 24 30 24 40 C24 30 18 24 8 24 C18 24 24 18 24 8 Z" fill="#4285F4" />
+  </g>
+  <text x="480" y="160" text-anchor="middle" font-size="11" font-weight="bold" fill="#222222">Gemini API</text>
+  <text x="480" y="173" text-anchor="middle" font-size="10" fill="#555555">7-model fallback</text>
+
+  
+  <g transform="translate(606, 96)">
+    <rect width="48" height="48" rx="8" fill="#ffffff" stroke="#555555" stroke-width="1.2" />
+    <path d="M12 16 H36 M12 24 H36 M12 32 H26" stroke="#333333" stroke-width="2.5" stroke-linecap="round" />
+    <circle cx="34" cy="32" r="4" fill="#34A853" />
+  </g>
+  <text x="630" y="160" text-anchor="middle" font-size="11" font-weight="bold" fill="#222222">publisher.py</text>
+  <text x="630" y="173" text-anchor="middle" font-size="10" fill="#555555">route / filter / format</text>
+
+  
+  <g transform="translate(370, 260)">
+    <ellipse cx="24" cy="10" rx="20" ry="7" fill="#003B57" />
+    <path d="M4 10 V42 C4 46 13 49 24 49 C35 49 44 46 44 42 V10" fill="#0F80CC" />
+    <ellipse cx="24" cy="10" rx="20" ry="7" fill="#4FB3E8" />
+    <path d="M4 21 C4 25 13 28 24 28 C35 28 44 25 44 21" fill="none" stroke="#ffffff" stroke-width="2" />
+    <path d="M4 32 C4 36 13 39 24 39 C35 39 44 36 44 32" fill="none" stroke="#ffffff" stroke-width="2" />
+  </g>
+  <text x="394" y="328" text-anchor="middle" font-size="11" font-weight="bold" fill="#222222">botstate.sqlite3</text>
+  <text x="394" y="341" text-anchor="middle" font-size="10" fill="#555555">seen / published / urls</text>
+
+  
+  <use href="#octocat" transform="translate(556, 260) scale(2.0)" />
+  <text x="580" y="328" text-anchor="middle" font-size="11" font-weight="bold" fill="#222222">GitHub Repo</text>
+  <text x="580" y="341" text-anchor="middle" font-size="10" fill="#555555">commit state / rollback.yml</text>
+
+  
+  <rect x="760" y="30" width="180" height="360" fill="#f9f9f9" stroke="#999999" stroke-width="1" stroke-dasharray="5,4" />
+  <text x="770" y="48" font-size="11" font-weight="bold" fill="#555555">Outputs</text>
+
+  
+  <g transform="translate(826, 96)">
+    <circle cx="24" cy="24" r="24" fill="#26A5E4" />
+    <path d="M11 23.6 L35 14.4 C36.1 14 37.1 14.7 36.8 15.9 L32.7 35.1 C32.5 36.1 31.3 36.6 30.4 36 L23.6 30.8 L20.2 34.1 C19.7 34.6 19 34.3 19 33.6 V28.1 L31.2 17.1 L16.8 26.2 L11.3 24.5 C10.4 24.3 10.4 23.8 11 23.6 Z" fill="#ffffff" />
+  </g>
+  <text x="850" y="160" text-anchor="middle" font-size="11" font-weight="bold" fill="#222222">Telegram Group</text>
+  <text x="850" y="173" text-anchor="middle" font-size="10" fill="#555555">16 Topic Tabs</text>
+
+  
+  <use href="#octocat" transform="translate(826, 260) scale(2.0)" />
+  <text x="850" y="328" text-anchor="middle" font-size="11" font-weight="bold" fill="#222222">GitHub Pages</text>
+  <text x="850" y="341" text-anchor="middle" font-size="10" fill="#555555">docs/status.json</text>
+
+  
+  
+  <path d="M 180 120 L 282 120" fill="none" stroke="#444444" stroke-width="1.4" marker-end="url(#arr)" />
+  <text x="208" y="113" text-anchor="middle" font-size="9.5" fill="#555555">HTTP/RSS</text>
+
+  
+  <path d="M 346 120 L 450 120" fill="none" stroke="#444444" stroke-width="1.4" marker-end="url(#arr)" />
+  <text x="398" y="113" text-anchor="middle" font-size="9.5" fill="#555555">JSON prompt</text>
+
+  
+  <path d="M 508 120 L 600 120" fill="none" stroke="#444444" stroke-width="1.4" marker-end="url(#arr)" />
+  <text x="554" y="113" text-anchor="middle" font-size="9.5" fill="#555555">summary</text>
+
+  
+  <path d="M 658 120 L 820 120" fill="none" stroke="#444444" stroke-width="1.4" marker-end="url(#arr)" />
+  <text x="732" y="113" text-anchor="middle" font-size="9.5" fill="#555555">Bot API</text>
+
+  
+  <path d="M 314 182 L 314 284 L 366 284" fill="none" stroke="#666666" stroke-width="1.2" stroke-dasharray="4,3" marker-end="url(#arr-gray)" />
+  <text x="278" y="242" text-anchor="middle" font-size="9.5" fill="#666666">dedup R/W</text>
+
+  
+  <path d="M 422 284 L 550 284" fill="none" stroke="#444444" stroke-width="1.4" marker-end="url(#arr)" />
+  <text x="486" y="277" text-anchor="middle" font-size="9.5" fill="#555555">git commit &amp; push</text>
+
+  
+  <path d="M 610 284 L 820 284" fill="none" stroke="#444444" stroke-width="1.4" marker-end="url(#arr)" />
+  <text x="732" y="277" text-anchor="middle" font-size="9.5" fill="#555555">static deploy</text>
+
+  
+  <text x="480" y="418" text-anchor="middle" font-size="10" fill="#777777">* WORKFLOW_PAT triggers next workflow_dispatch every 5.5h  |  Telethon channel collector runs locally only</text>
+</svg>

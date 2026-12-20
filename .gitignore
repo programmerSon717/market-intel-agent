@@ -1,0 +1,22 @@
+# 실제 토큰/키. 커밋 금지
+.env
+.env.*
+*.key
+*.pem
+*.p12
+credentials*.json
+client_secret*.json
+
+# 텔레그램 개인 계정 세션
+*.session
+*.session-journal
+
+# 봇 id, chat_id 등 로컬 전용
+HANDOFF.local.md
+PENDING.md
+START_HERE.md
+
+venv/
+__pycache__/
+*.pyc
+.DS_Store
