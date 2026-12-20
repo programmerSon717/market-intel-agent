@@ -1,0 +1,47 @@
+name: fadehost-sync
+
+# main 코드를 FadeHost 배포 브랜치(fadehost)로 넘길 때 수동 실행
+# push 1번 = FadeHost 배포 1번. 코드 차이 없으면 아무것도 안 함
+# DB, 상태판 산출물은 안 넘김 (tools/fh_sync_branch.sh EXCLUDE)
+
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: "넘길 커밋 (비우면 main 최신)"
+        required: false
+        default: ""
+      dry:
+        description: "바뀌는 파일만 보고 푸시 안 함"
+        type: boolean
+        default: false
+
+concurrency:
+  group: fadehost-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: fadehost 브랜치 갱신
+        env:
+          SOURCE: ${{ inputs.source }}
+          DRY: ${{ inputs.dry && '--dry' || '' }}
+        run: |
+          set -euo pipefail
+          SRC="${SOURCE:-origin/main}"
+          # 아무 SHA 나 받으면 main 에 없는 코드가 배포됨
+          git fetch -q origin main
+          if ! git merge-base --is-ancestor "$(git rev-parse "${SRC}^{commit}")" origin/main; then
+            echo "::error::main 이력에 없는 커밋: ${SRC}"
+            exit 1
+          fi
+          bash tools/fh_sync_branch.sh "$SRC" $DRY
