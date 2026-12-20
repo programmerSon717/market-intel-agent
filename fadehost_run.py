@@ -192,7 +192,9 @@ def main():
         while waited < POLL:
             sleep = min(URGENT, POLL - waited)
             t0 = time.time()
-            run("main.py", "--answer", "--seconds", str(sleep), timeout=sleep + 120)
+            # 병행 테스트 중엔 getUpdates 가 GitHub 쪽 봇과 업데이트를 뺏어감 (409). dry-run 이면 생략
+            if not DRY:
+                run("main.py", "--answer", "--seconds", str(sleep), timeout=sleep + 120)
             rest = sleep - (time.time() - t0)
             if rest > 0:
                 time.sleep(rest)
