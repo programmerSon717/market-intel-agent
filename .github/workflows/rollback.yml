@@ -9,7 +9,7 @@ name: rollback
 #   docs/, admin/         되돌리면 이 버튼이 사라짐
 #   HANDOFF.md, RULES.md
 #   이 파일
-#   FadeHost 실행/백업/동기화 파일 (fadehost_run.py, tools/fh_*, fadehost-sync.yml)
+#   FadeHost 실행/백업/동기화 파일 (fadehost_run.py, fh_net.py, tools/fh_*, fadehost-sync.yml)
 #     옛 커밋엔 없어서 같이 되돌리면 FadeHost 가 시작 파일 없이 죽음
 #
 # FadeHost 로 옮긴 뒤엔 저장소 변수 FADEHOST_SYNC=1. 되돌린 코드를 fadehost 브랜치에도 반영함
@@ -91,7 +91,7 @@ jobs:
 
           # 위 제외 목록과 동일하게 유지
           for p in botstate.sqlite3 topics.json docs admin HANDOFF.md RULES.md .github/workflows/rollback.yml \
-                   fadehost_run.py tools/fh_backup.py tools/fh_sync_branch.sh tools/fh_probe.py \
+                   fadehost_run.py fh_net.py tools/fh_backup.py tools/fh_sync_branch.sh tools/fh_probe.py \
                    .github/workflows/fadehost-sync.yml; do
             git checkout "$CUR" -- "$p" 2>/dev/null || true
           done

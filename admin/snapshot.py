@@ -60,7 +60,7 @@ def collect_git():
 # rollback.yml 보존 목록과 반드시 일치. 이 경로만 바꾼 커밋은 버전 목록에서 뺌
 PRESERVED = ("botstate.sqlite3", "topics.json", "docs/", "admin/",
              "HANDOFF.md", "RULES.md", ".github/workflows/rollback.yml",
-             "fadehost_run.py", "tools/fh_backup.py", "tools/fh_sync_branch.sh",
+             "fadehost_run.py", "fh_net.py", "tools/fh_backup.py", "tools/fh_sync_branch.sh",
              "tools/fh_probe.py", ".github/workflows/fadehost-sync.yml")
 
 
