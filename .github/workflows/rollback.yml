@@ -9,6 +9,10 @@ name: rollback
 #   docs/, admin/         되돌리면 이 버튼이 사라짐
 #   HANDOFF.md, RULES.md
 #   이 파일
+#   FadeHost 실행/백업/동기화 파일 (fadehost_run.py, tools/fh_*, fadehost-sync.yml)
+#     옛 커밋엔 없어서 같이 되돌리면 FadeHost 가 시작 파일 없이 죽음
+#
+# FadeHost 로 옮긴 뒤엔 저장소 변수 FADEHOST_SYNC=1. 되돌린 코드를 fadehost 브랜치에도 반영함
 
 on:
   workflow_dispatch:
@@ -86,7 +90,9 @@ jobs:
           git read-tree -u --reset "$TARGET"
 
           # 위 제외 목록과 동일하게 유지
-          for p in botstate.sqlite3 topics.json docs admin HANDOFF.md RULES.md .github/workflows/rollback.yml; do
+          for p in botstate.sqlite3 topics.json docs admin HANDOFF.md RULES.md .github/workflows/rollback.yml \
+                   fadehost_run.py tools/fh_backup.py tools/fh_sync_branch.sh tools/fh_probe.py \
+                   .github/workflows/fadehost-sync.yml; do
             git checkout "$CUR" -- "$p" 2>/dev/null || true
           done
 
@@ -140,7 +146,8 @@ jobs:
           exit 1
 
       - name: 변경이 없으면 봇만 다시 띄우기
-        if: steps.revert.outputs.changed == '0'
+        # FadeHost 이전 후엔 bot.yml 이 꺼져 있어서 dispatch 가 실패함
+        if: steps.revert.outputs.changed == '0' && vars.FADEHOST_SYNC != '1'
         env:
           PAT: ${{ secrets.WORKFLOW_PAT }}
         run: |
@@ -152,6 +159,15 @@ jobs:
             -d '{"ref":"main"}'
           echo "봇 재시작 요청 완료"
 
+      - name: FadeHost 배포 브랜치 반영
+        # push 1번 = FadeHost 배포 1번. 코드 같으면 스크립트가 알아서 건너뜀
+        if: vars.FADEHOST_SYNC == '1'
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          bash tools/fh_sync_branch.sh origin/main
+
       - name: 결과
         env:
           TARGET_SHA: ${{ inputs.target_sha }}
@@ -161,3 +177,4 @@ jobs:
           echo "" >> "$GITHUB_STEP_SUMMARY"
           echo "- 대상: \`$TARGET_SHA\` — $SUBJECT" >> "$GITHUB_STEP_SUMMARY"
           echo "- 코드 변경: ${{ steps.revert.outputs.changed == '1' && '있음 (푸시함)' || '없음 (봇만 재시작)' }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- FadeHost 반영: ${{ vars.FADEHOST_SYNC == '1' && 'fadehost 브랜치 갱신 (코드 같으면 생략)' || '안 함 (FADEHOST_SYNC 꺼짐)' }}" >> "$GITHUB_STEP_SUMMARY"
