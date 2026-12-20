@@ -1,13 +1,17 @@
-"""FadeHost 상시 실행용. bot.yml 의 폴링 루프를 그대로 옮긴 것
+"""FadeHost 상시 실행용. bot.yml 의 폴링 루프를 옮긴 것
 
   python fadehost_run.py
 
+- 기본은 DRY-RUN. 실발행은 FH_LIVE=1 일 때만, 그것도 DB 가 /data/storage 에 있고 쓰기 될 때만
 - DB 는 /data/storage 에 둠. /data/app 은 배포마다 레포 내용으로 초기화됨
-- DB 없으면 안 뜸. 빈 DB 로 뜨면 최근 기사 전부 재발행됨 (Files 탭으로 먼저 올릴 것)
-- git 커밋 안 함. 상태판은 GH_STATUS_TOKEN 있을 때만 GitHub API 로 올림
+- DB 없으면 안 뜸. 빈 DB 로 뜨면 최근 기사 전부 재발행됨
+- 새 DB 는 /data/storage/incoming/botstate.sqlite3 에 올리고 재시작 (더 최신일 때만 교체, 기존 건 보관)
+- git 커밋 안 함. 상태판은 GH_STATUS_TOKEN 있을 때 GitHub API 로 main 에 올림
 """
+import base64
 import datetime
-import gzip
+import hashlib
+import json
 import os
 import shutil
 import sqlite3
@@ -18,7 +22,7 @@ import time
 ROOT = os.path.dirname(os.path.abspath(__file__))
 KST = datetime.timezone(datetime.timedelta(hours=9))
 
-# bot.yml 기본값과 같게 맞춤. 바꾸려면 FadeHost 환경변수로
+# bot.yml 기본값과 같게 맞춤 (저장소 vars 비어 있음, 2026-12-21 확인). 바꾸려면 FadeHost 환경변수로
 DEFAULTS = {
     "PYTHONUNBUFFERED": "1",
     "GEMINI_MODEL": "gemini-3.1-flash-lite",
@@ -37,6 +41,10 @@ DEFAULTS = {
 for k, v in DEFAULTS.items():
     os.environ.setdefault(k, v)
 
+# FadeHost 약관상 텔레그램 채널 스크래핑 금지. 실수로 넣어도 자식 프로세스에 안 넘김
+FORBIDDEN = ("TG_WEB_CHANNELS", "TG_SOURCE_CHANNELS", "TG_API_ID", "TG_API_HASH")
+_dropped = [k for k in FORBIDDEN if os.environ.pop(k, None)]
+
 STORAGE = os.environ.get("FH_STORAGE", "/data/storage")
 DB = os.environ.setdefault("DB_PATH", os.path.join(STORAGE, "botstate.sqlite3"))
 TOPICS = os.environ.setdefault("TOPICS_FILE", os.path.join(STORAGE, "topics.json"))
@@ -48,31 +56,57 @@ APP_DIR = os.environ.get("FH_APP_DIR", "/data/app")
 
 POLL = int(os.environ["POLL_INTERVAL_SEC"])
 URGENT = int(os.environ["URGENT_INTERVAL_SEC"])
-DRY = os.environ.get("FH_DRY_RUN") == "1"
+
+# FH_DRY_RUN=1 이 있으면 FH_LIVE 무시. 둘 다 없으면 DRY
+WANT_LIVE = os.environ.get("FH_LIVE") == "1" and os.environ.get("FH_DRY_RUN") != "1"
+DRY = True
+DRY_REASON = "기본값"
 
 # 상태판. 토큰 없으면 생략 (봇 동작과 무관)
 GH_TOKEN = os.environ.get("GH_STATUS_TOKEN", "")
 GH_REPO = os.environ.get("GH_STATUS_REPO", "programmerSon717/market-intel-agent")
-STATUS_EVERY = int(os.environ.get("STATUS_PUSH_SEC", "3600"))
-HISTORY_EVERY = int(os.environ.get("HISTORY_PUSH_SEC", "21600"))
+GH_BRANCH = os.environ.get("GH_STATUS_BRANCH", "main")
+# 병행 테스트 중엔 GitHub 봇도 status.json 을 씀. dry 에선 기본으로 안 올림
+STATUS_IN_DRY = os.environ.get("FH_STATUS_IN_DRY") == "1"
+HISTORY_EVERY = int(os.environ.get("HISTORY_PUSH_SEC", "10800"))
 
-# 외부 백업. 무료 플랜엔 백업 없음. gzip DB 를 텔레그램 개인 채팅으로 보냄 (50MB 제한)
+# 외부 백업. 무료 플랜엔 백업 없음. 암호화한 DB 를 텔레그램 개인 채팅으로 보냄 (봇 파일 50MB 제한)
 BACKUP_CHAT = os.environ.get("BACKUP_CHAT_ID", "")
 BACKUP_EVERY = int(os.environ.get("BACKUP_SEC", "86400"))
+BACKUP_PASS = os.environ.get("FH_BACKUP_PASSPHRASE", "")
+
+# 무료 하루 1GB (in+out, Files/SFTP 포함). 넘으면 09:00 KST 까지 정지
+TRAFFIC_WARN_MB = int(os.environ.get("FH_TRAFFIC_WARN_MB", "700"))
+TRAFFIC_SAVE_MB = int(os.environ.get("FH_TRAFFIC_SAVE_MB", "850"))
+
+STATE_FILE = os.path.join(PERSIST, "fh_state.json")
 
 
 def log(msg):
     print(f"[{datetime.datetime.now(KST):%m-%d %H:%M:%S}] {msg}", flush=True)
 
 
-def run(*args, timeout=None):
-    cmd = [sys.executable, *args] + (["--dry-run"] if DRY and args[0] == "main.py" else [])
+def load_state():
     try:
-        return subprocess.run(cmd, cwd=ROOT, timeout=timeout).returncode
-    except subprocess.TimeoutExpired:
-        log(f"[경고] 시간 초과로 중단: {' '.join(args)}")
-        return -1
+        with open(STATE_FILE) as f:
+            return json.load(f)
+    except Exception:
+        return {}
 
+
+def save_state(st):
+    try:
+        with open(STATE_FILE + ".tmp", "w") as f:
+            json.dump(st, f, ensure_ascii=False)
+        os.replace(STATE_FILE + ".tmp", STATE_FILE)
+    except Exception as e:
+        log(f"[경고] 상태 저장 실패: {e}")
+
+
+STATE = {}
+
+
+# ---------------------------------------------------------------- 저장소
 
 def _writable(d):
     try:
@@ -97,9 +131,15 @@ def _db_stat(path):
         return -1, 0
 
 
+def _under(path, base):
+    p, b = os.path.realpath(path), os.path.realpath(base)
+    return p == b or p.startswith(b + os.sep)
+
+
 def probe_persistence():
     # 재시작/배포마다 한 줄씩 남김. 줄 수가 이어지면 그 경로는 배포 넘어 살아남은 것
-    stamp = datetime.datetime.now(KST).strftime("%m-%d %H:%M:%S")
+    stamp = datetime.datetime.now(KST).strftime("%m-%d_%H:%M:%S")
+    out = {}
     for d in sorted({PERSIST, STORAGE, os.path.join(APP_DIR, "storage")}):
         f = os.path.join(d, ".fh_boot_log")
         prev = []
@@ -113,17 +153,57 @@ def probe_persistence():
         try:
             os.makedirs(d, exist_ok=True)
             with open(f, "a") as fh:
-                fh.write(stamp.replace(" ", "_") + "\n")
+                fh.write(stamp + "\n")
             log(f"[영속확인] {d}: 이전 기동 {len(prev)}회 기록 남아 있음 (처음 {prev[0] if prev else '-'})")
+            out[d] = len(prev)
         except Exception as e:
             log(f"[영속확인] {d}: 기록 불가 {type(e).__name__} {e}")
+    return out
+
+
+def _switch(target):
+    global DB, STORAGE, TOPICS
+    DB = target
+    STORAGE = os.path.dirname(target)
+    TOPICS = os.path.join(STORAGE, "topics.json")
+    os.environ["DB_PATH"] = DB
+    os.environ["TOPICS_FILE"] = TOPICS
+    os.environ["PREFILTER_AUDIT_FILE"] = os.path.join(STORAGE, "prefilter_audit.jsonl")
+
+
+def _copy_verified(src, dst):
+    """sqlite backup API 로 복사 후 integrity + 건수 확인. 실패하면 dst 안 만듦"""
+    n_src, _ = _db_stat(src)
+    tmp = dst + ".tmp"
+    a, b = sqlite3.connect(src), sqlite3.connect(tmp)
+    a.backup(b)
+    ok = b.execute("PRAGMA integrity_check").fetchone()[0]
+    a.close(), b.close()
+    n, _ = _db_stat(tmp)
+    if ok != "ok" or n != n_src or n < 0:
+        os.remove(tmp)
+        return False, f"integrity={ok} 발행 {n}/{n_src}"
+    os.replace(tmp, dst)
+    return True, f"발행 {n}건, integrity ok"
+
+
+def _set_aside(path):
+    aside = f"{path}.old-{int(time.time())}"
+    os.rename(path, aside)
+    # 디스크 3GB. 보관본은 최근 2개만
+    base = os.path.basename(path) + ".old-"
+    d = os.path.dirname(path)
+    olds = sorted(p for p in os.listdir(d) if p.startswith(base))
+    for p in olds[:-2]:
+        os.remove(os.path.join(d, p))
+    return aside
 
 
 def migrate_db():
     # DB 가 /data/app 아래면 /data/storage 로 복사해서 씀. 원본은 안 지움, 기존 대상도 덮어쓰지 않음
     if os.environ.get("FH_AUTO_MIGRATE", "1") != "1":
         return
-    if not os.path.abspath(DB).startswith(APP_DIR + "/"):
+    if not _under(DB, APP_DIR):
         return
     target = os.path.join(PERSIST, "botstate.sqlite3")
     if not os.path.exists(DB):
@@ -142,39 +222,91 @@ def migrate_db():
             log(f"[이전] {target} 이미 있음 (발행 {dst_n}건). 그쪽 사용")
             _switch(target)
             return
-        # 대상이 더 오래됐으면 옆으로 치워두고 새로 복사
-        aside = f"{target}.old-{int(time.time())}"
-        os.rename(target, aside)
-        log(f"[이전] 기존 {target} 가 더 오래됨 -> {aside} 로 보관")
-    tmp = target + ".tmp"
-    src, dst = sqlite3.connect(DB), sqlite3.connect(tmp)
-    src.backup(dst)
-    ok = dst.execute("PRAGMA integrity_check").fetchone()[0]
-    src.close(), dst.close()
-    n, _ = _db_stat(tmp)
-    if ok != "ok" or n != src_n:
-        log(f"[이전] 검증 실패 integrity={ok} 발행 {n}/{src_n}. 원래 경로 유지")
-        os.remove(tmp)
+        log(f"[이전] 기존 {target} 가 더 오래됨 -> {_set_aside(target)} 로 보관")
+    ok, msg = _copy_verified(DB, target)
+    if not ok:
+        log(f"[이전] 검증 실패 {msg}. 원래 경로 유지")
         return
-    os.rename(tmp, target)
-    log(f"[이전] {DB} -> {target} 복사 완료 (발행 {n}건, integrity ok). 원본은 그대로 둠")
+    log(f"[이전] {DB} -> {target} 복사 완료 ({msg}). 원본은 그대로 둠")
     _switch(target)
 
 
-def _switch(target):
-    global DB, STORAGE, TOPICS
-    DB = target
-    STORAGE = os.path.dirname(target)
-    TOPICS = os.path.join(STORAGE, "topics.json")
-    os.environ["DB_PATH"] = DB
-    os.environ["TOPICS_FILE"] = TOPICS
-    os.environ["PREFILTER_AUDIT_FILE"] = os.path.join(STORAGE, "prefilter_audit.jsonl")
+def import_incoming():
+    # 컷오버 때 최신 DB 넣는 통로. 앱 켜진 채로 DB 교체하면 깨져서 파일 이름을 따로 둠
+    inc = os.path.join(PERSIST, "incoming", "botstate.sqlite3")
+    if not os.path.exists(inc):
+        return
+    n_new, last_new = _db_stat(inc)
+    try:
+        c = sqlite3.connect(f"file:{inc}?mode=ro", uri=True)
+        ok = c.execute("PRAGMA integrity_check").fetchone()[0]
+        c.close()
+    except Exception as e:
+        ok = f"{type(e).__name__} {e}"
+    n_cur, last_cur = _db_stat(DB) if os.path.exists(DB) else (-1, 0)
+    stamp = time.time_ns()
+    if ok != "ok" or n_new <= 0:
+        os.rename(inc, f"{inc}.rejected-{stamp}")
+        log(f"[DB 반입] 거부: integrity={ok} 발행 {n_new}건. {inc}.rejected-{stamp} 로 치움")
+        return
+    if last_new < last_cur:
+        os.rename(inc, f"{inc}.rejected-{stamp}")
+        log(f"[DB 반입] 거부: 올린 DB 가 더 오래됨 (마지막 발행 {last_new:.0f} < {last_cur:.0f})")
+        return
+    target = os.path.join(PERSIST, "botstate.sqlite3")
+    if os.path.exists(target):
+        log(f"[DB 반입] 기존 DB(발행 {n_cur}건) -> {_set_aside(target)} 로 보관")
+    os.replace(inc, target)
+    when = datetime.datetime.fromtimestamp(last_new, KST).strftime("%m-%d %H:%M")
+    log(f"[DB 반입] {target} 교체 (발행 {n_new}건, 마지막 발행 {when}, integrity ok)")
+    _switch(target)
+    # 테스트 중 쌓인 history/audit 는 버리고 main 최신본으로 다시 받음
+    _reset_seed()
+
+
+def _reset_seed():
+    for local in (os.path.join(STORAGE, "history.jsonl"), os.environ["PREFILTER_AUDIT_FILE"]):
+        for p in (local, local + ".seeded"):
+            if os.path.exists(p):
+                os.remove(p)
+
+
+def storage_ok():
+    if not os.path.exists(DB):
+        return False, f"DB 없음 {DB}"
+    if not _under(DB, PERSIST):
+        return False, f"DB 가 영구 경로({PERSIST}) 밖: {DB}"
+    if _under(DB, APP_DIR) and not _under(PERSIST, APP_DIR):
+        return False, f"DB 가 배포 때 초기화되는 {APP_DIR} 아래"
+    if not _writable(PERSIST):
+        return False, f"{PERSIST} 쓰기 불가"
+    return True, ""
+
+
+def decide_mode():
+    global DRY, DRY_REASON
+    if not WANT_LIVE:
+        dry, why = True, "FH_LIVE=1 아님" if os.environ.get("FH_DRY_RUN") != "1" else "FH_DRY_RUN=1"
+    else:
+        ok, why = storage_ok()
+        dry = not ok
+        if dry:
+            why = f"실발행 차단: {why}"
+    if dry != DRY or why != DRY_REASON:
+        log(f"[모드] {'DRY-RUN' if dry else '실발행'}{' (' + why + ')' if why else ''}")
+    DRY, DRY_REASON = dry, why
 
 
 def prepare():
+    global STATE
     probe_persistence()
     migrate_db()
+    if _writable(PERSIST):
+        import_incoming()
     os.makedirs(STORAGE, exist_ok=True)
+    STATE = load_state()
+    if _dropped:
+        log(f"[환경] 약관상 금지라 무시: {', '.join(_dropped)}")
     if not os.path.exists(DB) and os.environ.get("ALLOW_EMPTY_DB") != "1":
         log(f"[중단] {DB} 없음. Files 탭으로 기존 DB 먼저 올릴 것 (빈 DB 면 재발행 폭탄)")
         # 크래시 루프로 재시작 반복하지 않게 대기만 함
@@ -185,11 +317,7 @@ def prepare():
         log(f"topics.json 복사 -> {TOPICS}")
 
     # snapshot.py, tools/ 가 ROOT/botstate.sqlite3 를 직접 염. 코드 안 건드리고 링크로 맞춤
-    link = os.path.join(ROOT, "botstate.sqlite3")
-    if os.path.abspath(link) != os.path.abspath(DB):
-        if os.path.lexists(link):
-            os.remove(link)
-        os.symlink(DB, link)
+    _link(os.path.join(ROOT, "botstate.sqlite3"), DB)
 
     # bot.yml "상태 DB 정리" 와 같은 쿼리
     try:
@@ -204,107 +332,577 @@ def prepare():
         log(f"DB 정리 seen -{a}, seen_urls -{b}, {os.path.getsize(DB) // 2**20}MB")
     except Exception as e:
         log(f"[경고] DB 정리 실패, 그대로 진행: {e}")
+    env_check()
+    decide_mode()
+    if not DRY and not STATE.get("live_seeded"):
+        # 처음 실발행으로 뜰 때. dry 동안 쌓인 history 를 main 에 올리면 GitHub 봇 기록이 덮임
+        log("[상태판] 첫 실발행 기동. history/audit 를 main 최신본으로 다시 받음")
+        _reset_seed()
+        STATE["live_seeded"] = True
+        save_state(STATE)
+    seed_docs()
 
 
-def push_file(client, path, msg):
-    import base64
-    url = f"https://api.github.com/repos/{GH_REPO}/contents/{path}"
-    h = {"Authorization": f"Bearer {GH_TOKEN}", "Accept": "application/vnd.github+json"}
-    r = client.get(url, headers=h, params={"ref": "main"})
-    sha = r.json().get("sha") if r.status_code == 200 else None
-    with open(os.path.join(ROOT, path), "rb") as f:
-        body = {"message": msg, "content": base64.b64encode(f.read()).decode(), "branch": "main"}
-    if sha:
-        body["sha"] = sha
-    r = client.put(url, headers=h, json=body)
-    return r.status_code
+def _link(link, target):
+    if os.path.abspath(link) == os.path.abspath(target):
+        return
+    try:
+        if os.path.islink(link) or os.path.exists(link):
+            os.remove(link)
+        os.symlink(target, link)
+    except Exception as e:
+        log(f"[경고] 링크 실패 {link}: {e}")
 
 
-def push_status(with_history):
+def env_check():
+    # 값은 안 찍음. 이름만
+    need = ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHANNEL_ID", "GEMINI_API_KEY")
+    opt = ("GEMINI_SEARCH_API_KEY", "ASSISTANT_BOT_TOKEN", "ASSISTANT_BOT_USERNAME",
+           "GH_STATUS_TOKEN", "BACKUP_CHAT_ID", "FH_BACKUP_PASSPHRASE")
+    miss = [k for k in need if not os.environ.get(k)]
+    have = [k for k in opt if os.environ.get(k)]
+    changed = [f"{k}={os.environ[k]}" for k, v in DEFAULTS.items() if os.environ.get(k) != v]
+    log(f"[환경] 필수 누락 {miss or '없음'} / 선택 설정 {have or '없음'} / 기본값과 다른 값 {changed or '없음'}")
+    ch = os.environ.get("TELEGRAM_CHANNEL_ID", "")
+    if ch.startswith("@"):
+        log("[환경] TELEGRAM_CHANNEL_ID 가 @이름. 자료검색이 그룹 메시지를 못 알아봄 (assistant.py:219 숫자 비교). -100 숫자로 바꿀 것")
+    if BACKUP_CHAT and len(BACKUP_PASS) < 12:
+        log("[환경] BACKUP_CHAT_ID 있는데 FH_BACKUP_PASSPHRASE 가 12자 미만/없음. 백업 안 보냄 (평문 전송 금지)")
+
+
+def _raw_from_main(path):
+    import httpx
+    url = f"https://raw.githubusercontent.com/{GH_REPO}/main/{path}"
+    r = httpx.get(url, timeout=60, follow_redirects=True)
+    r.raise_for_status()
+    return r.content
+
+
+def seed_docs():
+    # fadehost 브랜치엔 history/audit 가 없음. 빈 파일로 시작해서 main 에 올리면 기존 이력이 날아감
+    # 그래서 처음 한 번 main 것을 받아 storage 에 두고, 받기 전엔 올리지 않음
+    for name, local in (("docs/history.jsonl", os.path.join(STORAGE, "history.jsonl")),
+                        ("docs/prefilter_audit.jsonl", os.environ["PREFILTER_AUDIT_FILE"])):
+        flag = local + ".seeded"
+        if not os.path.exists(flag):
+            try:
+                data = _raw_from_main(name)
+                if os.path.exists(local):
+                    # 받기 전에 이미 쌓인 줄은 뒤에 붙임
+                    with open(local, "rb") as f:
+                        data = data.rstrip(b"\n") + b"\n" + f.read()
+                with open(local + ".tmp", "wb") as f:
+                    f.write(data)
+                os.replace(local + ".tmp", local)
+                open(flag, "w").close()
+                log(f"[상태판] main 의 {name} 받아 둠 ({len(data) // 1024}KB)")
+            except Exception as e:
+                log(f"[상태판] {name} 받기 실패, 이 파일은 안 올림: {type(e).__name__} {e}")
+    _link(os.path.join(ROOT, "docs", "history.jsonl"), os.path.join(STORAGE, "history.jsonl"))
+
+
+def seeded(local):
+    return os.path.exists(local + ".seeded")
+
+
+# ---------------------------------------------------------------- 자원
+
+def _read(path):
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except Exception:
+        return None
+
+
+def read_net():
+    raw = _read("/proc/net/dev")
+    if not raw:
+        return None
+    rx = tx = 0
+    for line in raw.splitlines()[2:]:
+        name, _, rest = line.partition(":")
+        if name.strip() == "lo":
+            continue
+        f = rest.split()
+        if len(f) >= 9:
+            rx += int(f[0])
+            tx += int(f[8])
+    return rx, tx
+
+
+def usage_today():
+    """컨테이너 네트워크 카운터를 UTC 날짜별로 누적. 재시작으로 카운터 리셋돼도 이어 붙임"""
+    cur = read_net()
+    if cur is None:
+        return None
+    day = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+    u = STATE.setdefault("usage", {})
+    if u.get("day") != day:
+        u.update(day=day, rx=0, tx=0)
+    lrx, ltx = u.get("last_rx", 0), u.get("last_tx", 0)
+    u["rx"] = u.get("rx", 0) + (cur[0] - lrx if cur[0] >= lrx else cur[0])
+    u["tx"] = u.get("tx", 0) + (cur[1] - ltx if cur[1] >= ltx else cur[1])
+    u["last_rx"], u["last_tx"] = cur
+    return (u["rx"] + u["tx"]) / 2**20
+
+
+def resources():
+    out = {"at": datetime.datetime.now(KST).isoformat(timespec="seconds")}
+    mb = usage_today()
+    if mb is not None:
+        u = STATE["usage"]
+        out.update(traffic_mb=round(mb, 1), rx_mb=round(u["rx"] / 2**20, 1), tx_mb=round(u["tx"] / 2**20, 1))
+    cg = "/sys/fs/cgroup"
+    for k, f in (("mem_mb", "memory.current"), ("mem_peak_mb", "memory.peak"), ("mem_max_mb", "memory.max")):
+        v = _read(f"{cg}/{f}")
+        if v and v.isdigit():
+            out[k] = round(int(v) / 2**20, 1)
+    stat = _read(f"{cg}/cpu.stat")
+    if stat:
+        d = dict(line.split() for line in stat.splitlines() if len(line.split()) == 2)
+        out["cpu_sec"] = round(int(d.get("usage_usec", 0)) / 1e6, 1)
+        out["throttled"] = int(d.get("nr_throttled", 0))
+        out["throttled_sec"] = round(int(d.get("throttled_usec", 0)) / 1e6, 1)
+    out["cpu_max"] = _read(f"{cg}/cpu.max")
+    try:
+        du = shutil.disk_usage(PERSIST)
+        out["disk_used_mb"] = round(du.used / 2**20)
+        out["db_mb"] = round(os.path.getsize(DB) / 2**20, 1)
+    except Exception:
+        pass
+    return out
+
+
+def save_mode():
+    mb = STATE.get("usage", {})
+    total = (mb.get("rx", 0) + mb.get("tx", 0)) / 2**20
+    return total >= TRAFFIC_SAVE_MB
+
+
+def log_resources(extra=None):
+    r = resources()
+    if extra:
+        r.update(extra)
+    STATE["last_resources"] = r
+    t = r.get("traffic_mb")
+    warn = ""
+    if t is not None and t >= TRAFFIC_SAVE_MB:
+        warn = f" [절약] {TRAFFIC_SAVE_MB}MB 넘어 백업/이력 업로드 멈춤"
+    elif t is not None and t >= TRAFFIC_WARN_MB:
+        warn = f" [경고] 오늘 트래픽 {TRAFFIC_WARN_MB}MB 넘음"
+    log(f"[자원] 트래픽 오늘 {t}MB (in {r.get('rx_mb')}/out {r.get('tx_mb')}) "
+        f"메모리 {r.get('mem_mb')}/{r.get('mem_max_mb')}MB 최대 {r.get('mem_peak_mb')} "
+        f"CPU 스로틀 {r.get('throttled')}회 {r.get('throttled_sec')}s "
+        f"디스크 {r.get('disk_used_mb')}MB 지연 {r.get('late_sec', 0)}s{warn}")
+    try:
+        p = os.path.join(STORAGE, "fh_metrics.jsonl")
+        with open(p, "a") as f:
+            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+        if os.path.getsize(p) > 2 * 2**20:
+            lines = open(p).read().splitlines()[-3000:]
+            open(p, "w").write("\n".join(lines) + "\n")
+    except Exception:
+        pass
+    save_state(STATE)
+
+
+# ---------------------------------------------------------------- 실행
+
+def run(*args, timeout=None):
+    cmd = [sys.executable, *args] + (["--dry-run"] if DRY and args[0] == "main.py" else [])
+    try:
+        return subprocess.run(cmd, cwd=ROOT, timeout=timeout).returncode
+    except subprocess.TimeoutExpired:
+        log(f"[경고] 시간 초과로 중단: {' '.join(args)}")
+        return -1
+
+
+def overview_count():
+    try:
+        out = subprocess.run([sys.executable, "tools/overview_count.py"], cwd=ROOT,
+                             capture_output=True, text=True, timeout=30).stdout.strip()
+        return int(out or 0)
+    except Exception:
+        return -1
+
+
+# ---------------------------------------------------------------- 상태판
+
+def _gh(method, path, **kw):
+    import httpx
+    h = {"Authorization": f"Bearer {GH_TOKEN}", "Accept": "application/vnd.github+json",
+         "X-GitHub-Api-Version": "2022-11-28"}
+    return httpx.request(method, f"https://api.github.com/repos/{GH_REPO}{path}",
+                         headers=h, timeout=60, **kw)
+
+
+BOT = ("github-actions[bot]", "41898282+github-actions[bot]@users.noreply.github.com")
+OWNER = ("programmerSon717", "73008892+programmerSon717@users.noreply.github.com")
+
+
+def push_files(files, msg, who=BOT):
+    """여러 파일을 커밋 하나로. 내용 같으면 커밋 안 함. 반환: 짧은 결과 문자열"""
+    blobs = {}
+    for attempt in range(3):
+        r = _gh("GET", f"/git/ref/heads/{GH_BRANCH}")
+        if r.status_code != 200:
+            return f"ref HTTP {r.status_code}"
+        head = r.json()["object"]["sha"]
+        base_tree = _gh("GET", f"/git/commits/{head}").json()["tree"]["sha"]
+        items = []
+        for path, data in files.items():
+            if path not in blobs:
+                b = _gh("POST", "/git/blobs", json={"content": base64.b64encode(data).decode(),
+                                                    "encoding": "base64"})
+                if b.status_code != 201:
+                    return f"blob HTTP {b.status_code}"
+                blobs[path] = b.json()["sha"]
+            items.append({"path": path, "mode": "100644", "type": "blob", "sha": blobs[path]})
+        t = _gh("POST", "/git/trees", json={"base_tree": base_tree, "tree": items})
+        if t.status_code != 201:
+            return f"tree HTTP {t.status_code}"
+        if t.json()["sha"] == base_tree:
+            return "변경 없음"
+        now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        ident = {"name": who[0], "email": who[1], "date": now}
+        c = _gh("POST", "/git/commits", json={"message": msg, "tree": t.json()["sha"],
+                                              "parents": [head], "author": ident, "committer": ident})
+        if c.status_code != 201:
+            return f"commit HTTP {c.status_code}"
+        u = _gh("PATCH", f"/git/refs/heads/{GH_BRANCH}", json={"sha": c.json()["sha"], "force": False})
+        if u.status_code == 200:
+            return f"{c.json()['sha'][:7]} ({len(files)}개)"
+        # 그 사이 다른 커밋이 올라감. 다시 받아서 재시도
+        time.sleep(2 + attempt * 3)
+    return "ref 갱신 3회 실패"
+
+
+def push_status(digest_done):
     if not GH_TOKEN:
         return
-    import httpx
-    files = ["docs/status.json"] + (["docs/history.jsonl"] if with_history else [])
+    if DRY and not STATUS_IN_DRY:
+        return
+    sp = os.path.join(ROOT, "docs", "status.json")
+    if not os.path.exists(sp):
+        log("[상태판] status.json 없음. 업로드 생략")
+        return
+    files = {}
+    with open(sp, "rb") as f:
+        files["docs/status.json"] = f.read()
+    hp = os.path.join(ROOT, "docs", "handoff.json")
+    if os.path.exists(hp):
+        data = open(hp, "rb").read()
+        h = hashlib.sha1(data).hexdigest()
+        if STATE.get("handoff_sha") != h:
+            files["docs/handoff.json"] = data
+    now = time.time()
+    hist = False
+    if now - STATE.get("history_pushed", 0) >= HISTORY_EVERY and not save_mode():
+        for path, local in (("docs/history.jsonl", os.path.join(STORAGE, "history.jsonl")),
+                            ("docs/prefilter_audit.jsonl", os.environ["PREFILTER_AUDIT_FILE"])):
+            if seeded(local) and os.path.exists(local):
+                files[path] = open(local, "rb").read()
+                hist = True
+    # bot.yml 과 같은 메시지/작성자. 상태판 리듬 계산이 "발행 이력" 커밋 간격을 씀
+    if digest_done:
+        msg, who = f"digest: {datetime.datetime.now(KST):%m-%d %H}시 브리핑 [skip ci]", OWNER
+    else:
+        msg, who = "chore: 발행 이력 갱신 [skip ci]", BOT
     try:
-        with httpx.Client(timeout=60) as client:
-            for p in files:
-                code = push_file(client, p, "chore: 상태판 갱신 [skip ci]")
-                log(f"[상태판] {p} -> HTTP {code}")
+        res = push_files(files, msg, who)
+        log(f"[상태판] {GH_BRANCH} <- {res}")
+        if res[0].isalnum() and "HTTP" not in res and "실패" not in res:
+            if "docs/handoff.json" in files:
+                STATE["handoff_sha"] = hashlib.sha1(files["docs/handoff.json"]).hexdigest()
+            if hist:
+                STATE["history_pushed"] = now
     except Exception as e:
         log(f"[경고] 상태판 업로드 실패: {type(e).__name__} {e}")
 
 
+def snapshot_main():
+    """python fadehost_run.py --snapshot. admin/snapshot.py 를 그대로 쓰되 git 없으면 API 로 채움"""
+    sys.path.insert(0, ROOT)
+    from admin import snapshot as s
+
+    git_ok = bool(s.sh("git", "rev-parse", "--verify", "-q", "origin/main")) \
+        and os.environ.get("FH_FORCE_API") != "1"
+    if not git_ok:
+        s._is_ancestor = lambda sha, head: False
+        if GH_TOKEN:
+            s.collect_git = _api_git
+            s.collect_versions = _api_versions
+        else:
+            # 토큰 없이 커밋별 조회하면 비인증 60회/시간 금방 다 씀. 어차피 안 올라가니 비움
+            s.collect_git = lambda: {"head": None, "remote_head": None, "dirty": False, "commits": []}
+            s.collect_versions = lambda limit=25: []
+    if GH_TOKEN:
+        orig = s.get_json
+
+        def get_json(url):
+            # FadeHost IP 는 여러 앱이 같이 써서 비인증 60회/시간 금방 막힘
+            try:
+                import httpx
+                r = httpx.get(url, headers={"Accept": "application/vnd.github+json",
+                                            "Authorization": f"Bearer {GH_TOKEN}"}, timeout=20)
+                r.raise_for_status()
+                return r.json()
+            except Exception:
+                return orig(url)
+        s.get_json = get_json
+    # snapshot.main 은 --write 있을 때만 파일 씀
+    sys.argv = [sys.argv[0], "--write"]
+    s.main()
+    # FadeHost 쪽 상태는 별도 키로. 기존 화면 키는 안 건드림
+    p = os.path.join(ROOT, "docs", "status.json")
+    snap = json.load(open(p, encoding="utf-8"))
+    st = load_state()
+    snap["fadehost"] = {
+        "mode": os.environ.get("FH_MODE_NOW", "?"),
+        "reason": os.environ.get("FH_MODE_REASON", ""),
+        "db": DB, "git_local": git_ok,
+        "resources": st.get("last_resources"),
+        "backup": st.get("backup"),
+        "deployed": _deployed_head(),
+    }
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(json.dumps(snap, ensure_ascii=False))
+
+
+def _api_json(path, params=None):
+    import httpx
+    h = {"Accept": "application/vnd.github+json"}
+    if GH_TOKEN:
+        h["Authorization"] = f"Bearer {GH_TOKEN}"
+    r = httpx.get(f"https://api.github.com/repos/{GH_REPO}{path}", params=params, headers=h, timeout=30)
+    r.raise_for_status()
+    return r.json()
+
+
+def _kst(ts):
+    return datetime.datetime.fromtimestamp(ts, KST).isoformat()
+
+
+def _ts(iso):
+    return int(datetime.datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp())
+
+
+def _deployed_head():
+    try:
+        c = _api_json("/commits/fadehost")
+        return {"sha": c["sha"][:7], "subject": c["commit"]["message"].splitlines()[0]}
+    except Exception as e:
+        return {"error": f"{type(e).__name__}"}
+
+
+def _api_git():
+    try:
+        data = _api_json("/commits", {"sha": "main", "per_page": 40})
+    except Exception as e:
+        return {"head": None, "remote_head": None, "dirty": False, "commits": [], "error": str(e)[:120]}
+    commits = []
+    for c in data:
+        ts = _ts(c["commit"]["committer"]["date"])
+        commits.append({"sha": c["sha"][:7], "ts": ts, "when": _kst(ts),
+                        "subject": c["commit"]["message"].splitlines()[0]})
+    dep = _deployed_head()
+    return {"head": dep.get("sha"), "remote_head": commits[0]["sha"] if commits else None,
+            "dirty": False, "commits": commits}
+
+
+def _api_versions(limit=25):
+    # 커밋 300개 목록이 회당 약 1MB. 3시간에 한 번만 새로 받고 나머진 저장본 재사용
+    vp = os.path.join(STORAGE, "fh_versions.json")
+    try:
+        cached = json.load(open(vp))
+        if time.time() - cached["at"] < int(os.environ.get("FH_VERSIONS_SEC", "10800")):
+            return cached["versions"]
+    except Exception:
+        pass
+    out = _api_versions_fetch(limit)
+    if out:
+        try:
+            json.dump({"at": time.time(), "versions": out}, open(vp, "w"), ensure_ascii=False)
+        except Exception:
+            pass
+    return out
+
+
+def _api_versions_fetch(limit=25):
+    from admin.snapshot import PRESERVED
+    cache_p = os.path.join(STORAGE, "fh_commit_files.json")
+    try:
+        cache = json.load(open(cache_p))
+    except Exception:
+        cache = {}
+    # 상태 커밋이 20분마다 쌓여서 100개면 하루 반치. 3쪽(300개)까지 봄
+    data = []
+    for page in (1, 2, 3):
+        try:
+            data += _api_json("/commits", {"sha": "main", "per_page": 100, "page": page})
+        except Exception:
+            break
+    if not data:
+        return []
+    # 배포된 fadehost 커밋이 "Sync from main <sha>" 면 그 sha 가 현재 버전
+    src = None
+    subj = _deployed_head().get("subject", "")
+    if subj.startswith("Sync from main "):
+        src = subj.split()[3]
+    out, seen_src = [], src is None
+    for c in data:
+        sha = c["sha"]
+        subject = c["commit"]["message"].splitlines()[0]
+        if src and sha.startswith(src):
+            seen_src = True
+        # 상태 커밋은 docs 만 바꿈. 파일 조회 안 하고 건너뜀
+        if subject.startswith(("chore: 발행 이력", "digest:", "chore: 상태판")):
+            continue
+        if sha not in cache:
+            try:
+                cache[sha] = [f["filename"] for f in _api_json(f"/commits/{sha}").get("files", [])]
+            except Exception:
+                continue
+        code = [f for f in cache[sha] if not f.startswith(PRESERVED)]
+        if not code:
+            continue
+        ts = _ts(c["commit"]["committer"]["date"])
+        body = c["commit"]["message"].split("\n", 1)[1] if "\n" in c["commit"]["message"] else ""
+        note = next((l.strip() for l in body.splitlines() if l.strip()), "")
+        out.append({"sha": sha, "short": sha[:7], "ts": ts, "when": _kst(ts), "subject": subject,
+                    "note": note[:160], "files": code[:12], "file_count": len(code),
+                    "revert": subject.startswith("revert:"),
+                    "current": bool(src) and seen_src and not any(v["current"] for v in out)})
+        if len(out) >= limit:
+            break
+    try:
+        json.dump(cache, open(cache_p, "w"))
+    except Exception:
+        pass
+    return out
+
+
+# ---------------------------------------------------------------- 백업
+
 def backup():
-    if not BACKUP_CHAT:
+    if not BACKUP_CHAT or len(BACKUP_PASS) < 12:
+        return
+    if save_mode():
+        log("[백업] 트래픽 절약 모드라 건너뜀")
         return
     import httpx
-    os.makedirs(os.path.join(STORAGE, "backups"), exist_ok=True)
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    import fh_backup
+    d = os.path.join(PERSIST, "backups")
+    os.makedirs(d, exist_ok=True)
     stamp = datetime.datetime.now(KST).strftime("%Y%m%d-%H%M")
-    raw = os.path.join(STORAGE, "backups", "botstate.backup.sqlite3")
-    gz = os.path.join(STORAGE, "backups", f"botstate-{stamp}.sqlite3.gz")
+    out = os.path.join(d, f"botstate-{stamp}.fhb")
+    res = {"at": stamp}
     try:
-        # 쓰는 중인 파일 그냥 복사하면 깨질 수 있음. backup API 로 뜰 것
-        src, dst = sqlite3.connect(DB), sqlite3.connect(raw)
-        src.backup(dst)
-        ok = dst.execute("PRAGMA integrity_check").fetchone()[0]
-        src.close(), dst.close()
-        with open(raw, "rb") as f, gzip.open(gz, "wb", compresslevel=9) as g:
-            shutil.copyfileobj(f, g)
-        os.remove(raw)
-        # 로컬은 최근 2개만 (무료 디스크 3GB)
-        olds = sorted(p for p in os.listdir(os.path.join(STORAGE, "backups")) if p.endswith(".gz"))
-        for p in olds[:-2]:
-            os.remove(os.path.join(STORAGE, "backups", p))
+        ok, n, size = fh_backup.make(DB, out, BACKUP_PASS, workdir=d)
+        res.update(integrity=ok, published=n, mb=round(size / 2**20, 1))
+        for p in sorted(x for x in os.listdir(d) if x.endswith(".fhb"))[:-2]:
+            os.remove(os.path.join(d, p))
         token = os.environ.get("BACKUP_BOT_TOKEN") or os.environ.get("TELEGRAM_BOT_TOKEN", "")
-        with open(gz, "rb") as f:
+        with open(out, "rb") as f:
             r = httpx.post(f"https://api.telegram.org/bot{token}/sendDocument",
-                           data={"chat_id": BACKUP_CHAT, "caption": f"DB 백업 {stamp} integrity={ok}"},
-                           files={"document": (os.path.basename(gz), f)}, timeout=300)
-        log(f"[백업] {os.path.getsize(gz) // 2**20}MB integrity={ok} 전송 HTTP {r.status_code}")
+                           data={"chat_id": BACKUP_CHAT,
+                                 "caption": f"DB 백업 {stamp} 발행 {n}건 integrity={ok} (FHB1 암호화)"},
+                           files={"document": (os.path.basename(out), f)}, timeout=300)
+        res["sent"] = r.status_code
+        log(f"[백업] {res['mb']}MB 발행 {n}건 integrity={ok} 전송 HTTP {r.status_code}")
     except Exception as e:
-        log(f"[경고] 백업 실패: {type(e).__name__} {e}")
+        res["error"] = f"{type(e).__name__} {e}"[:200]
+        log(f"[경고] 백업 실패: {res['error']}")
+    STATE["backup"] = res
+    if res.get("sent") == 200:
+        STATE["backup_at"] = time.time()
+    save_state(STATE)
+
+
+# ---------------------------------------------------------------- 루프
+
+def full_round(rnd, late):
+    decide_mode()
+    log(f"폴링 #{rnd}{' DRY-RUN' if DRY else ''}")
+    run("main.py", "--once", timeout=900) and log("[경고] 폴링 실패, 다음 회차로")
+
+    digest_done = False
+    # 매시 첫 회차만. bot.yml 과 같음
+    if datetime.datetime.now(KST).minute < 20:
+        before = overview_count()
+        run("main.py", "--digest", timeout=600) and log("[경고] 다이제스트 실패")
+        digest_done = not DRY and overview_count() > before >= 0
+
+    # 여기부터는 부가 기능. 어떤 예외도 발행 루프를 죽이면 안 됨
+    try:
+        log_resources({"late_sec": round(late), "mode": "dry" if DRY else "live"})
+        os.environ["FH_MODE_NOW"] = "dry" if DRY else "live"
+        os.environ["FH_MODE_REASON"] = DRY_REASON
+        # 출력 버렸다가 상태판 조용히 멈춘 적 있음. 실패 사유는 남길 것
+        run("fadehost_run.py", "--snapshot", timeout=180) and log("[경고] 상태판 생성 실패")
+        run("admin/build_docs.py", timeout=60) and log("[경고] 문서 갱신 실패")
+        push_status(digest_done)
+    except Exception as e:
+        log(f"[경고] 상태판/자원 처리 실패, 발행은 계속: {type(e).__name__} {e}")
+
+    now = time.time()
+    # 실패해도 매 회차 25MB 씩 다시 만들지 않게 1시간 간격 재시도
+    if now - STATE.get("backup_at", 0) >= BACKUP_EVERY and now - STATE.get("backup_try_at", 0) >= 3600:
+        STATE["backup_try_at"] = now
+        try:
+            backup()
+        except Exception as e:
+            log(f"[경고] 백업 처리 실패, 발행은 계속: {type(e).__name__} {e}")
 
 
 def main():
     prepare()
-    log(f"시작 DB={DB} 폴링 {POLL}s 긴급 {URGENT}s{' DRY-RUN' if DRY else ''}")
-    last_status = last_history = last_backup = 0.0
+    log(f"시작 DB={DB} 폴링 {POLL}s 긴급 {URGENT}s {'DRY-RUN' if DRY else '실발행'}")
+    if os.environ.get("FH_PROBE", "1") == "1" and not save_mode():
+        run("tools/fh_probe.py", timeout=120) and log("[경고] 소스 점검 실패")
+
+    base = time.time()
     rnd = 0
     while True:
         rnd += 1
-        log(f"폴링 #{rnd}")
-        run("main.py", "--once", timeout=900) and log("[경고] 폴링 실패, 다음 회차로")
+        late = time.time() - base
+        full_round(rnd, late)
 
-        # 매시 첫 회차만. bot.yml 과 같음
-        if datetime.datetime.now(KST).minute < 20:
-            run("main.py", "--digest", timeout=600) and log("[경고] 다이제스트 실패")
-
-        run("admin/snapshot.py", "--write", timeout=120)
-        now = time.time()
-        if now - last_status >= STATUS_EVERY:
-            push_status(with_history=now - last_history >= HISTORY_EVERY)
-            last_status = now
-            if now - last_history >= HISTORY_EVERY:
-                last_history = now
-        if now - last_backup >= BACKUP_EVERY:
-            backup()
-            last_backup = now
-
-        # 스윕 사이 빈 시간은 자료검색 응답 + 긴급 레인
-        waited = 0
-        while waited < POLL:
-            sleep = min(URGENT, POLL - waited)
-            t0 = time.time()
-            # 병행 테스트 중엔 getUpdates 가 GitHub 쪽 봇과 업데이트를 뺏어감 (409). dry-run 이면 생략
-            if not DRY:
-                run("main.py", "--answer", "--seconds", str(sleep), timeout=sleep + 120)
-            rest = sleep - (time.time() - t0)
-            if rest > 0:
-                time.sleep(rest)
-            waited += sleep
-            log("긴급 레인")
+        # 기준 시각에 맞춰 돌림. 실행 시간만큼 매 회차 밀리던 것 방지 (bot.yml 은 회당 2~3분씩 밀림)
+        nxt = base + POLL
+        if time.time() > nxt:
+            log(f"[주기] 전체 수집이 {time.time() - base:.0f}s 걸려 다음 주기 넘김. 기준 재설정")
+            nxt = time.time() + URGENT
+        k = 1
+        while True:
+            slot = base + URGENT * k
+            if slot > nxt:
+                break
+            now = time.time()
+            if now > slot + URGENT:
+                k += 1
+                log("[주기] 긴급 레인 한 칸 밀려서 건너뜀")
+                continue
+            wait = slot - now
+            if wait > 0:
+                # 스윕 사이 빈 시간은 자료검색. 병행 테스트 중엔 getUpdates 가 GitHub 쪽과 뺏고 뺏겨서 (409) dry 면 생략
+                if not DRY and wait > 20:
+                    run("main.py", "--answer", "--seconds", str(int(wait)), timeout=int(wait) + 120)
+                rest = slot - time.time()
+                if rest > 0:
+                    time.sleep(rest)
+            decide_mode()
+            late_u = time.time() - slot
+            log(f"긴급 레인{f' (지연 {late_u:.0f}s)' if late_u > 30 else ''}")
             run("main.py", "--urgent", timeout=280) and log("[경고] 긴급 레인 실패")
+            k += 1
+        base = nxt if nxt >= time.time() - URGENT else time.time()
 
 
 if __name__ == "__main__":
-    main()
+    if "--snapshot" in sys.argv:
+        snapshot_main()
+    else:
+        main()
