@@ -178,3 +178,6 @@ jobs:
           echo "- 대상: \`$TARGET_SHA\` — $SUBJECT" >> "$GITHUB_STEP_SUMMARY"
           echo "- 코드 변경: ${{ steps.revert.outputs.changed == '1' && '있음 (푸시함)' || '없음 (봇만 재시작)' }}" >> "$GITHUB_STEP_SUMMARY"
           echo "- FadeHost 반영: ${{ vars.FADEHOST_SYNC == '1' && 'fadehost 브랜치 갱신 (코드 같으면 생략)' || '안 함 (FADEHOST_SYNC 꺼짐)' }}" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "${{ vars.FADEHOST_SYNC }}" == "1" ]]; then
+            echo "- **FadeHost 앱 Overview 에서 Redeploy 누를 것.** 무료 플랜은 자동 배포가 안 될 수 있음. 상태판 FadeHost 실행 중 커밋으로 확인" >> "$GITHUB_STEP_SUMMARY"
+          fi
