@@ -36,6 +36,7 @@ CANDIDATES = [
     ("Khaleej Times 비즈니스 (UAE)", "https://www.khaleejtimes.com/stories.rss?category=business"),
     ("CryptoNews", "https://cryptonews.com/news/feed/"),
     ("BeInCrypto", "https://beincrypto.com/feed/"),
+    ("디지털애셋", "https://www.digitalasset.works/rss/allArticle.xml"),
 ]
 
 

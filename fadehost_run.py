@@ -7,15 +7,17 @@
 - DB 없으면 안 뜸. 빈 DB 로 뜨면 최근 기사 전부 재발행됨
 - 새 DB 는 /data/storage/incoming/botstate.sqlite3 에 올리고 재시작 (더 최신일 때만 교체, 기존 건 보관)
 - git 커밋 안 함. 상태판은 GH_STATUS_TOKEN 있을 때 GitHub API 로 main 에 올림
+- 외부 명령(셸, git) 안 띄움. 호스트 지표도 안 읽음. 트래픽은 앱이 주고받은 양을 직접 셈 (fh_net.py)
+- FadeHost 화면 사용량(MB)을 /data/storage/traffic_dashboard.txt 에 적어 두면 그 값 기준으로 단계 판단
 """
 import base64
 import datetime
 import hashlib
 import json
 import os
+import re
 import shutil
 import sqlite3
-import subprocess
 import sys
 import time
 
@@ -76,14 +78,35 @@ BACKUP_EVERY = int(os.environ.get("BACKUP_SEC", "86400"))
 BACKUP_PASS = os.environ.get("FH_BACKUP_PASSPHRASE", "")
 
 # 무료 하루 1GB (in+out, Files/SFTP 포함). 넘으면 09:00 KST 까지 정지
-TRAFFIC_WARN_MB = int(os.environ.get("FH_TRAFFIC_WARN_MB", "700"))
-TRAFFIC_SAVE_MB = int(os.environ.get("FH_TRAFFIC_SAVE_MB", "850"))
+# 앱 집계는 Files 업로드, 배포, TLS 일부를 못 봄. 900 전에 멈추도록 단계를 낮게 둠
+TRAFFIC_STEPS = [int(x) for x in os.environ.get("FH_TRAFFIC_STEPS_MB", "700,800,850,880").split(",")]
+TRAFFIC_LIMIT_MB = int(os.environ.get("FH_TRAFFIC_LIMIT_MB", "1000"))
+# 백업 전송은 실발행에서만. dry 에서 확인하려면 FH_BACKUP_IN_DRY=1
+BACKUP_IN_DRY = os.environ.get("FH_BACKUP_IN_DRY") == "1"
+FAST_LANE = os.environ.get("FH_FAST_LANE", "1") == "1"
 
 STATE_FILE = os.path.join(PERSIST, "fh_state.json")
 
 
+# Actions 는 Secret 을 로그에서 가려줬지만 FadeHost 콘솔은 안 가림. 직접 가림
+_SECRET_ENV = ("TELEGRAM_BOT_TOKEN", "TELEGRAM_BOT_TOKEN_EN", "BACKUP_BOT_TOKEN", "ASSISTANT_BOT_TOKEN",
+               "GH_STATUS_TOKEN", "GEMINI_API_KEY", "GEMINI_SEARCH_API_KEY", "ANTHROPIC_API_KEY",
+               "FH_BACKUP_PASSPHRASE", "WORKFLOW_PAT")
+_TOKEN_RE = re.compile(r"\d{6,12}:[A-Za-z0-9_-]{30,}|gh[pousr]_[A-Za-z0-9]{20,}"
+                       r"|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{30,}|sk-ant-[A-Za-z0-9_-]{20,}")
+
+
+def redact(text):
+    text = str(text)
+    for k in _SECRET_ENV:
+        v = os.environ.get(k, "")
+        if len(v) >= 6:
+            text = text.replace(v, "***")
+    return _TOKEN_RE.sub("***", text)
+
+
 def log(msg):
-    print(f"[{datetime.datetime.now(KST):%m-%d %H:%M:%S}] {msg}", flush=True)
+    print(redact(f"[{datetime.datetime.now(KST):%m-%d %H:%M:%S}] {msg}"), flush=True)
 
 
 def load_state():
@@ -104,6 +127,7 @@ def save_state(st):
 
 
 STATE = {}
+_UNCOUNTED = []
 
 
 # ---------------------------------------------------------------- 저장소
@@ -256,6 +280,7 @@ def import_incoming():
     target = os.path.join(PERSIST, "botstate.sqlite3")
     if os.path.exists(target):
         log(f"[DB 반입] 기존 DB(발행 {n_cur}건) -> {_set_aside(target)} 로 보관")
+    _UNCOUNTED.append((os.path.getsize(inc), "Files 로 올린 DB"))
     os.replace(inc, target)
     when = datetime.datetime.fromtimestamp(last_new, KST).strftime("%m-%d %H:%M")
     log(f"[DB 반입] {target} 교체 (발행 {n_new}건, 마지막 발행 {when}, integrity ok)")
@@ -305,6 +330,11 @@ def prepare():
         import_incoming()
     os.makedirs(STORAGE, exist_ok=True)
     STATE = load_state()
+    # 기동마다 배포/패키지 설치분 추정치. 실측 아님
+    _UNCOUNTED.append((int(os.environ.get("FH_BOOT_TRAFFIC_MB", "20")) * 2**20, "기동 시 배포/설치 추정"))
+    for n, why in _UNCOUNTED:
+        add_uncounted(n, why)
+    _UNCOUNTED.clear()
     if _dropped:
         log(f"[환경] 약관상 금지라 무시: {', '.join(_dropped)}")
     if not os.path.exists(DB) and os.environ.get("ALLOW_EMPTY_DB") != "1":
@@ -405,96 +435,128 @@ def seeded(local):
     return os.path.exists(local + ".seeded")
 
 
-# ---------------------------------------------------------------- 자원
-
-def _read(path):
-    try:
-        with open(path) as f:
-            return f.read().strip()
-    except Exception:
-        return None
+# ---------------------------------------------------------------- 트래픽/자원
+# 호스트/컨테이너 지표 파일은 안 읽음 (FadeHost 런타임 검사에서 FLAGGED, 2026-12-21)
+# 트래픽은 앱이 httpx 로 주고받은 바이트를 직접 셈 (fh_net). FadeHost 화면 값이 기준
 
 
-def read_net():
-    raw = _read("/proc/net/dev")
-    if not raw:
-        return None
-    rx = tx = 0
-    for line in raw.splitlines()[2:]:
-        name, _, rest = line.partition(":")
-        if name.strip() == "lo":
-            continue
-        f = rest.split()
-        if len(f) >= 9:
-            rx += int(f[0])
-            tx += int(f[8])
-    return rx, tx
-
-
-def usage_today():
-    """컨테이너 네트워크 카운터를 UTC 날짜별로 누적. 재시작으로 카운터 리셋돼도 이어 붙임"""
-    cur = read_net()
-    if cur is None:
-        return None
+def add_bytes(n):
     day = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
     u = STATE.setdefault("usage", {})
     if u.get("day") != day:
-        u.update(day=day, rx=0, tx=0)
-    lrx, ltx = u.get("last_rx", 0), u.get("last_tx", 0)
-    u["rx"] = u.get("rx", 0) + (cur[0] - lrx if cur[0] >= lrx else cur[0])
-    u["tx"] = u.get("tx", 0) + (cur[1] - ltx if cur[1] >= ltx else cur[1])
-    u["last_rx"], u["last_tx"] = cur
-    return (u["rx"] + u["tx"]) / 2**20
+        u.clear()
+        u.update(day=day, app=0, extra=0, since=time.time())
+    u["app"] = u.get("app", 0) + int(n)
+
+
+def add_uncounted(nbytes, why):
+    """앱이 못 세는 트래픽(Files 업로드, 배포 때 패키지 설치)을 오늘 사용량에 더함"""
+    add_bytes(0)
+    STATE["usage"]["extra"] = STATE["usage"].get("extra", 0) + int(nbytes)
+    log(f"[트래픽] 앱 집계 밖 {nbytes / 2**20:.0f}MB 반영 ({why})")
+
+
+_parent_seen = 0
+
+
+def collect_parent_bytes():
+    # 이 프로세스(상태판 업로드, 백업 전송, 이력 받기)가 쓴 양
+    global _parent_seen
+    import fh_net
+    cur = fh_net.total_bytes()
+    if cur > _parent_seen:
+        add_bytes(cur - _parent_seen)
+        _parent_seen = cur
+
+
+def dashboard_mb():
+    """FadeHost 화면 사용량 보정. /data/storage/traffic_dashboard.txt 에 화면 숫자(MB)만 적어 두면 씀
+
+    적은 시각 이후 앱 집계 증가분을 더해서 추정. 오늘(UTC) 적은 값만 유효
+    """
+    p = os.path.join(PERSIST, "traffic_dashboard.txt")
+    try:
+        mtime = os.path.getmtime(p)
+        val = float(open(p).read().strip().split()[0])
+    except Exception:
+        return None
+    day0 = datetime.datetime.now(datetime.timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    if mtime < day0.timestamp():
+        return None
+    u = STATE.setdefault("usage", {})
+    cal = STATE.setdefault("dash", {})
+    if cal.get("mtime") != mtime:
+        cal.update(mtime=mtime, value=val, app_at=u.get("app", 0))
+        log(f"[트래픽] 화면 사용량 {val:.0f}MB 반영 (traffic_dashboard.txt)")
+    return cal["value"] + (u.get("app", 0) - cal.get("app_at", 0)) / 2**20
+
+
+def traffic_level():
+    """(단계, 오늘MB, 예상MB)
+
+    0 정상 / 1 700MB~ 부가 요청 줄임 / 2 800MB~ 일반 RSS 절반 주기 / 3 850MB~ 전체 수집 멈춤(긴급, 거래소만)
+    4 880MB~ 수집 전부 멈춤 (UTC 자정 = 09:00 KST 까지)
+    예상치(지금까지 / 경과 x 남은 시간)가 900 넘으면 최소 1단계, 1000 넘으면 최소 2단계
+    """
+    u = STATE.get("usage", {})
+    own = (u.get("app", 0) + u.get("extra", 0)) / 2**20
+    dash = dashboard_mb()
+    total = max(own, dash) if dash is not None else own
+    now = datetime.datetime.now(datetime.timezone.utc)
+    day0 = now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    start = max(day0, u.get("since", day0))
+    hours = max((now.timestamp() - start) / 3600, 1.0)
+    left = 24 - (now.timestamp() - day0) / 3600
+    proj = total + total / hours * left
+    lv = 0
+    for i, lim in enumerate(TRAFFIC_STEPS, 1):
+        if total >= lim:
+            lv = i
+    if proj >= TRAFFIC_LIMIT_MB:
+        lv = max(lv, 2)
+    elif proj >= TRAFFIC_LIMIT_MB * 0.9:
+        lv = max(lv, 1)
+    return lv, round(total, 1), round(proj, 1)
+
+
+def save_mode():
+    return traffic_level()[0] >= 1
 
 
 def resources():
+    import resource
     out = {"at": datetime.datetime.now(KST).isoformat(timespec="seconds")}
-    mb = usage_today()
-    if mb is not None:
-        u = STATE["usage"]
-        out.update(traffic_mb=round(mb, 1), rx_mb=round(u["rx"] / 2**20, 1), tx_mb=round(u["tx"] / 2**20, 1))
-    cg = "/sys/fs/cgroup"
-    for k, f in (("mem_mb", "memory.current"), ("mem_peak_mb", "memory.peak"), ("mem_max_mb", "memory.max")):
-        v = _read(f"{cg}/{f}")
-        if v and v.isdigit():
-            out[k] = round(int(v) / 2**20, 1)
-    stat = _read(f"{cg}/cpu.stat")
-    if stat:
-        d = dict(line.split() for line in stat.splitlines() if len(line.split()) == 2)
-        out["cpu_sec"] = round(int(d.get("usage_usec", 0)) / 1e6, 1)
-        out["throttled"] = int(d.get("nr_throttled", 0))
-        out["throttled_sec"] = round(int(d.get("throttled_usec", 0)) / 1e6, 1)
-    out["cpu_max"] = _read(f"{cg}/cpu.max")
+    u = STATE.get("usage", {})
+    out["app_mb"] = round(u.get("app", 0) / 2**20, 1)
+    out["extra_mb"] = round(u.get("extra", 0) / 2**20, 1)
+    lv, total, proj = traffic_level()
+    out.update(traffic_mb=total, traffic_proj_mb=proj, traffic_level=lv)
+    # getrusage 는 이 앱 프로세스 자기 값만. 호스트 정보 아님
+    me, ch = resource.getrusage(resource.RUSAGE_SELF), resource.getrusage(resource.RUSAGE_CHILDREN)
+    scale = 1 if sys.platform == "darwin" else 1024   # 리눅스 KB, 맥 바이트
+    out["rss_peak_mb"] = round(me.ru_maxrss * scale / 2**20, 1)
+    out["child_rss_peak_mb"] = round(ch.ru_maxrss * scale / 2**20, 1)
+    out["cpu_sec"] = round(me.ru_utime + me.ru_stime + ch.ru_utime + ch.ru_stime, 1)
     try:
-        du = shutil.disk_usage(PERSIST)
-        out["disk_used_mb"] = round(du.used / 2**20)
         out["db_mb"] = round(os.path.getsize(DB) / 2**20, 1)
     except Exception:
         pass
     return out
 
 
-def save_mode():
-    mb = STATE.get("usage", {})
-    total = (mb.get("rx", 0) + mb.get("tx", 0)) / 2**20
-    return total >= TRAFFIC_SAVE_MB
+LEVEL_NAME = {0: "정상", 1: "부가 요청 축소", 2: "일반 RSS 절반 주기", 3: "긴급/거래소만", 4: "수집 정지"}
 
 
 def log_resources(extra=None):
+    collect_parent_bytes()
     r = resources()
     if extra:
         r.update(extra)
     STATE["last_resources"] = r
-    t = r.get("traffic_mb")
-    warn = ""
-    if t is not None and t >= TRAFFIC_SAVE_MB:
-        warn = f" [절약] {TRAFFIC_SAVE_MB}MB 넘어 백업/이력 업로드 멈춤"
-    elif t is not None and t >= TRAFFIC_WARN_MB:
-        warn = f" [경고] 오늘 트래픽 {TRAFFIC_WARN_MB}MB 넘음"
-    log(f"[자원] 트래픽 오늘 {t}MB (in {r.get('rx_mb')}/out {r.get('tx_mb')}) "
-        f"메모리 {r.get('mem_mb')}/{r.get('mem_max_mb')}MB 최대 {r.get('mem_peak_mb')} "
-        f"CPU 스로틀 {r.get('throttled')}회 {r.get('throttled_sec')}s "
-        f"디스크 {r.get('disk_used_mb')}MB 지연 {r.get('late_sec', 0)}s{warn}")
+    log(f"[자원] 트래픽 오늘 {r['traffic_mb']}MB (앱 {r['app_mb']} + 집계 밖 {r['extra_mb']}) "
+        f"예상 {r['traffic_proj_mb']}MB 단계 {r['traffic_level']} {LEVEL_NAME[r['traffic_level']]} / "
+        f"메모리 최대 본체 {r['rss_peak_mb']}MB 자식 {r['child_rss_peak_mb']}MB / CPU 누적 {r['cpu_sec']}s / "
+        f"지연 {r.get('late_sec', 0)}s")
     try:
         p = os.path.join(STORAGE, "fh_metrics.jsonl")
         with open(p, "a") as f:
@@ -508,21 +570,155 @@ def log_resources(extra=None):
 
 
 # ---------------------------------------------------------------- 실행
+# 셸/서브프로세스 명령 안 씀. multiprocessing spawn 으로 새 파이썬을 띄워 같은 스크립트를 실행
+# (bot.yml 처럼 회차마다 새 프로세스라 모듈 전역 상태가 안 섞임)
 
-def run(*args, timeout=None):
-    cmd = [sys.executable, *args] + (["--dry-run"] if DRY and args[0] == "main.py" else [])
+# FadeHost 에서 막혔거나 죽은 피드. 원래 config 는 GitHub 봇용으로 그대로 둠
+DROP_DEFAULT = "Arabian Business,CryptoSlate,CryptoSlate 규제,Blockworks 정책"
+# 같은 분야 공식 RSS. tools/fh_probe.py 로 Mac 200 확인 (2026-12-21). FadeHost 접근은 [점검] 로그로 확인
+EXTRA_SOURCES = [
+    ("Gulf Business", "https://gulfbusiness.com/feed/", "UAE"),
+    ("The National 비즈니스", "https://www.thenationalnews.com/arc/outboundfeeds/rss/category/business/?outputType=xml", "UAE"),
+    ("Khaleej Times 비즈니스", "https://www.khaleejtimes.com/stories.rss?category=business", "UAE"),
+    ("CryptoNews", "https://cryptonews.com/news/feed/", "해외"),
+    ("BeInCrypto", "https://beincrypto.com/feed/", "해외"),
+    # 업비트 공지 API 가 FadeHost 에서 429. 국내 상장 기사 보강용 (ETag 지원, 47KB)
+    ("디지털애셋", "https://www.digitalasset.works/rss/allArticle.xml", "국내"),
+]
+
+
+def _apply_sources():
+    from config import settings
+    drop = {x.strip() for x in os.environ.get("FH_DROP_SOURCES", DROP_DEFAULT).split(",") if x.strip()}
+    before = len(settings.rss_sources)
+    settings.rss_sources = [s for s in settings.rss_sources if s[0] not in drop]
+    if os.environ.get("FH_EXTRA_SOURCES", "1") == "1":
+        have = {s[0] for s in settings.rss_sources}
+        settings.rss_sources += [s for s in EXTRA_SOURCES if s[0] not in have]
+    return before, len(settings.rss_sources)
+
+
+class _Redacting:
+    def __init__(self, raw):
+        self.raw = raw
+
+    def write(self, s):
+        return self.raw.write(redact(s))
+
+    def flush(self):
+        self.raw.flush()
+
+    def __getattr__(self, k):
+        return getattr(self.raw, k)
+
+
+def _child(script, argv, stats_path):
+    """spawn 된 자식에서 실행. 출력 가림 + 조건부 GET + 바이트 집계 후 원래 스크립트를 그대로 돌림"""
+    import runpy
+    sys.stdout, sys.stderr = _Redacting(sys.stdout), _Redacting(sys.stderr)
+    os.chdir(ROOT)
+    sys.path.insert(0, ROOT)
+    import fh_net
+    fh_net.install(os.path.join(PERSIST, "http_cache") if os.environ.get("FH_HTTP_CACHE", "1") == "1" else None)
+    code = 0
     try:
-        return subprocess.run(cmd, cwd=ROOT, timeout=timeout).returncode
-    except subprocess.TimeoutExpired:
-        log(f"[경고] 시간 초과로 중단: {' '.join(args)}")
-        return -1
+        if script in ("main.py", "fast"):
+            _apply_sources()
+        if script == "fast":
+            code = _fast_lane()
+        elif script == "snapshot":
+            snapshot_main()
+        else:
+            sys.argv = [script, *argv]
+            runpy.run_path(os.path.join(ROOT, script), run_name="__main__")
+    except SystemExit as e:
+        code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+    except BaseException as e:
+        print(f"[자식 오류] {script}: {type(e).__name__} {e}")
+        code = 1
+    finally:
+        try:
+            with open(stats_path, "w") as f:
+                json.dump(fh_net.STATS, f)
+        except Exception:
+            pass
+        sys.stdout.flush()
+        sys.stderr.flush()
+    sys.exit(code or 0)
+
+
+def _fast_lane():
+    """거래소 공지만 짧은 주기로. 분류/중복/요약/발행은 main.process_items 그대로"""
+    import asyncio
+    import importlib
+    import httpx
+    dry = os.environ.get("FH_DRY_NOW", "1") != "0"
+    sys.argv = ["main.py"] + (["--dry-run"] if dry else [])
+    import main as bot
+    # 업비트는 FadeHost IP 에서 429. 전체 수집 때만 시도 (빈도 올리지 않음)
+    names = [x.strip() for x in os.environ.get("FH_FAST_SOURCES", "binance,bithumb").split(",")
+             if x.strip() in ("binance", "bithumb", "upbit")]
+
+    async def go():
+        async with httpx.AsyncClient() as client:
+            items = []
+            for n in names:
+                mod = importlib.import_module(f"collectors.{n}")
+                items += await mod.fetch(client)
+            if items:
+                await bot.process_items(client, items, warm=False, dry_run=dry)
+    asyncio.run(go())
+    return 0
+
+
+# 자식으로 돌리는 건 이 목록뿐. 인자도 고정 (명령 문자열 조립 안 함)
+ALLOWED = {
+    ("main.py", "--once"), ("main.py", "--digest"), ("main.py", "--urgent"), ("main.py", "--answer"),
+    ("admin/build_docs.py", None), ("tools/fh_probe.py", None), ("snapshot", None), ("fast", None),
+}
+
+
+def run(script, *args, timeout=None):
+    import multiprocessing as mp
+    if (script, args[0] if args else None) not in ALLOWED:
+        raise ValueError(f"허용 안 된 실행 대상: {script} {args[:1]}")
+    ctx = mp.get_context("spawn")
+    os.makedirs(os.path.join(PERSIST, "tmp"), exist_ok=True)
+    stats_path = os.path.join(PERSIST, "tmp", f"net-{time.time_ns()}.json")
+    argv = list(args) + (["--dry-run"] if DRY and script == "main.py" else [])
+    os.environ["FH_DRY_NOW"] = "1" if DRY else "0"
+    p = ctx.Process(target=_child, args=(script, argv, stats_path), daemon=False)
+    p.start()
+    p.join(timeout)
+    rc = p.exitcode
+    if p.is_alive():
+        p.kill()
+        p.join(10)
+        log(f"[경고] 시간 초과로 중단: {script} {' '.join(args)}")
+        rc = -1
+    try:
+        import fh_net
+        st = json.load(open(stats_path))
+        add_bytes(fh_net.total_bytes(st))
+        _NET_ROUND["req"] += st["req"]
+        _NET_ROUND["c304"] += st["c304"]
+        _NET_ROUND["saved"] += st["saved"]
+        os.remove(stats_path)
+    except Exception:
+        pass
+    return rc or 0
+
+
+_NET_ROUND = {"req": 0, "c304": 0, "saved": 0}
 
 
 def overview_count():
+    # tools/overview_count.py 와 같은 쿼리. 프로세스 안 띄우고 바로 읽음
     try:
-        out = subprocess.run([sys.executable, "tools/overview_count.py"], cwd=ROOT,
-                             capture_output=True, text=True, timeout=30).stdout.strip()
-        return int(out or 0)
+        c = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
+        n = c.execute("SELECT count(*) FROM digest_log WHERE scope='overview'").fetchone()[0]
+        c.close()
+        return n
     except Exception:
         return -1
 
@@ -626,8 +822,9 @@ def snapshot_main():
     sys.path.insert(0, ROOT)
     from admin import snapshot as s
 
-    git_ok = bool(s.sh("git", "rev-parse", "--verify", "-q", "origin/main")) \
-        and os.environ.get("FH_FORCE_API") != "1"
+    # FadeHost 에선 외부 명령(git, du) 안 띄움. 커밋 정보는 .git 파일 직접 읽기 + GitHub API
+    s.sh = lambda *a, **k: ""
+    git_ok = False
     if not git_ok:
         s._is_ancestor = lambda sha, head: False
         if GH_TOKEN:
@@ -664,8 +861,11 @@ def snapshot_main():
         "db": DB, "git_local": git_ok,
         "resources": st.get("last_resources"),
         "backup": st.get("backup"),
-        "deployed": _deployed_head(),
+        "deploy": deploy_info(),
     }
+    # 상태판 head 는 실제로 도는 커밋으로
+    if snap["fadehost"]["deploy"]["running"]:
+        snap.setdefault("git", {})["head"] = snap["fadehost"]["deploy"]["running"]
     with open(p, "w", encoding="utf-8") as f:
         f.write(json.dumps(snap, ensure_ascii=False))
 
@@ -689,11 +889,59 @@ def _ts(iso):
 
 
 def _deployed_head():
+    """fadehost 브랜치 최신 커밋 (배포됐다는 보장 없음)"""
     try:
         c = _api_json("/commits/fadehost")
         return {"sha": c["sha"][:7], "subject": c["commit"]["message"].splitlines()[0]}
     except Exception as e:
         return {"error": f"{type(e).__name__}"}
+
+
+def local_head(root=ROOT):
+    """지금 돌고 있는 코드의 커밋. git 명령 없이 .git 파일만 읽음. 못 읽으면 None"""
+    try:
+        g = os.path.join(root, ".git")
+        if os.path.isfile(g):
+            # worktree/submodule 은 .git 이 "gitdir: 경로" 파일
+            g = open(g).read().split("gitdir:", 1)[1].strip()
+            g = g if os.path.isabs(g) else os.path.join(root, g)
+        head = open(os.path.join(g, "HEAD")).read().strip()
+        if not head.startswith("ref:"):
+            return head if re.fullmatch(r"[0-9a-f]{40}", head) else None
+        ref = head.split(":", 1)[1].strip()
+        common = g
+        if os.path.exists(os.path.join(g, "commondir")):
+            common = os.path.normpath(os.path.join(g, open(os.path.join(g, "commondir")).read().strip()))
+        for d in (g, common):
+            f = os.path.join(d, ref)
+            if os.path.exists(f):
+                return open(f).read().strip()
+            pk = os.path.join(d, "packed-refs")
+            if os.path.exists(pk):
+                for line in open(pk):
+                    parts = line.split()
+                    if len(parts) == 2 and parts[1] == ref:
+                        return parts[0]
+    except Exception:
+        pass
+    return None
+
+
+def deploy_info():
+    branch = _deployed_head()
+    local = local_head()
+    info = {"running": local[:7] if local else None, "branch_head": branch.get("sha"),
+            "branch_subject": branch.get("subject")}
+    if local and branch.get("sha"):
+        info["pending"] = not local.startswith(branch["sha"])
+    else:
+        info["pending"] = None
+    if info["pending"]:
+        info["note"] = ("fadehost 브랜치에 아직 안 돈 커밋 있음. FadeHost 앱 Overview 에서 Redeploy "
+                        "(자동 배포가 안 됐거나 Roll back 으로 고정된 상태)")
+    elif local is None:
+        info["note"] = "실행 중 커밋 확인 불가 (.git 못 읽음). FadeHost Deploys 탭에서 확인"
+    return info
 
 
 def _api_git():
@@ -788,6 +1036,8 @@ def _api_versions_fetch(limit=25):
 def backup():
     if not BACKUP_CHAT or len(BACKUP_PASS) < 12:
         return
+    if DRY and not BACKUP_IN_DRY:
+        return
     if save_mode():
         log("[백업] 트래픽 절약 모드라 건너뜀")
         return
@@ -813,7 +1063,8 @@ def backup():
         res["sent"] = r.status_code
         log(f"[백업] {res['mb']}MB 발행 {n}건 integrity={ok} 전송 HTTP {r.status_code}")
     except Exception as e:
-        res["error"] = f"{type(e).__name__} {e}"[:200]
+        # status.json 으로 공개 저장소에 나감. 토큰 섞이면 안 됨
+        res["error"] = redact(f"{type(e).__name__} {e}")[:200]
         log(f"[경고] 백업 실패: {res['error']}")
     STATE["backup"] = res
     if res.get("sent") == 200:
@@ -823,27 +1074,50 @@ def backup():
 
 # ---------------------------------------------------------------- 루프
 
+def level_now():
+    try:
+        collect_parent_bytes()
+        return traffic_level()[0]
+    except Exception:
+        return 0
+
+
 def full_round(rnd, late):
     decide_mode()
+    lv = level_now()
     log(f"폴링 #{rnd}{' DRY-RUN' if DRY else ''}")
-    run("main.py", "--once", timeout=900) and log("[경고] 폴링 실패, 다음 회차로")
+    for k in _NET_ROUND:
+        _NET_ROUND[k] = 0
+    t0 = time.time()
+    if lv >= 3:
+        log(f"[트래픽] {LEVEL_NAME[lv]} 단계라 전체 수집 건너뜀")
+    elif lv == 2 and rnd % 2 == 0:
+        log("[트래픽] 800MB 넘음. 전체 수집은 40분 주기로 (긴급/거래소 레인은 그대로)")
+    else:
+        run("main.py", "--once", timeout=900) and log("[경고] 폴링 실패, 다음 회차로")
+    took = time.time() - t0
 
     digest_done = False
-    # 매시 첫 회차만. bot.yml 과 같음
-    if datetime.datetime.now(KST).minute < 20:
+    # 매시 첫 회차만. bot.yml 과 같음. 브리핑은 DB 만 읽어서 트래픽 거의 없음
+    if lv < 4 and datetime.datetime.now(KST).minute < 20:
         before = overview_count()
         run("main.py", "--digest", timeout=600) and log("[경고] 다이제스트 실패")
         digest_done = not DRY and overview_count() > before >= 0
 
     # 여기부터는 부가 기능. 어떤 예외도 발행 루프를 죽이면 안 됨
     try:
-        log_resources({"late_sec": round(late), "mode": "dry" if DRY else "live"})
+        log_resources({"late_sec": round(late), "mode": "dry" if DRY else "live", "full_sec": round(took),
+                       "req": _NET_ROUND["req"], "not_modified": _NET_ROUND["c304"],
+                       "saved_kb": _NET_ROUND["saved"] // 1024})
         os.environ["FH_MODE_NOW"] = "dry" if DRY else "live"
         os.environ["FH_MODE_REASON"] = DRY_REASON
         # 출력 버렸다가 상태판 조용히 멈춘 적 있음. 실패 사유는 남길 것
-        run("fadehost_run.py", "--snapshot", timeout=180) and log("[경고] 상태판 생성 실패")
-        run("admin/build_docs.py", timeout=60) and log("[경고] 문서 갱신 실패")
-        push_status(digest_done)
+        if lv >= 1 and rnd % 3 and not digest_done:
+            pass   # 700MB 넘으면 상태판은 1시간에 한 번
+        else:
+            run("snapshot", timeout=180) and log("[경고] 상태판 생성 실패")
+            run("admin/build_docs.py", timeout=60) and log("[경고] 문서 갱신 실패")
+            push_status(digest_done)
     except Exception as e:
         log(f"[경고] 상태판/자원 처리 실패, 발행은 계속: {type(e).__name__} {e}")
 
@@ -857,9 +1131,25 @@ def full_round(rnd, late):
             log(f"[경고] 백업 처리 실패, 발행은 계속: {type(e).__name__} {e}")
 
 
+def urgent_slot(late_u):
+    if level_now() >= 4:
+        log("[트래픽] 수집 정지 단계라 긴급 레인 건너뜀 (09:00 KST 재개)")
+        return
+    log(f"긴급 레인{f' (지연 {late_u:.0f}s)' if late_u > 30 else ''}")
+    run("main.py", "--urgent", timeout=280) and log("[경고] 긴급 레인 실패")
+    # 거래소 공지는 전체 수집(20분) 기다리지 않고 5분마다. 304 면 요청당 1KB 안쪽
+    if FAST_LANE:
+        run("fast", timeout=120) and log("[경고] 거래소 레인 실패")
+
+
 def main():
     prepare()
     log(f"시작 DB={DB} 폴링 {POLL}s 긴급 {URGENT}s {'DRY-RUN' if DRY else '실발행'}")
+    try:
+        before, after = _apply_sources()
+        log(f"[소스] RSS {before} -> {after}개 (FadeHost 차단분 빼고 대체 공식 RSS 추가. FH_DROP_SOURCES / FH_EXTRA_SOURCES)")
+    except Exception as e:
+        log(f"[경고] 소스 목록 확인 실패: {type(e).__name__} {e}")
     if os.environ.get("FH_PROBE", "1") == "1" and not save_mode():
         run("tools/fh_probe.py", timeout=120) and log("[경고] 소스 점검 실패")
 
@@ -888,15 +1178,13 @@ def main():
             wait = slot - now
             if wait > 0:
                 # 스윕 사이 빈 시간은 자료검색. 병행 테스트 중엔 getUpdates 가 GitHub 쪽과 뺏고 뺏겨서 (409) dry 면 생략
-                if not DRY and wait > 20:
+                if not DRY and wait > 20 and level_now() < 4:
                     run("main.py", "--answer", "--seconds", str(int(wait)), timeout=int(wait) + 120)
                 rest = slot - time.time()
                 if rest > 0:
                     time.sleep(rest)
             decide_mode()
-            late_u = time.time() - slot
-            log(f"긴급 레인{f' (지연 {late_u:.0f}s)' if late_u > 30 else ''}")
-            run("main.py", "--urgent", timeout=280) and log("[경고] 긴급 레인 실패")
+            urgent_slot(time.time() - slot)
             k += 1
         base = nxt if nxt >= time.time() - URGENT else time.time()
 
