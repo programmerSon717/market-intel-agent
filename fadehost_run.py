@@ -42,6 +42,10 @@ DB = os.environ.setdefault("DB_PATH", os.path.join(STORAGE, "botstate.sqlite3"))
 TOPICS = os.environ.setdefault("TOPICS_FILE", os.path.join(STORAGE, "topics.json"))
 os.environ.setdefault("PREFILTER_AUDIT_FILE", os.path.join(STORAGE, "prefilter_audit.jsonl"))
 
+# 문서상 /data/app 은 배포마다 레포 기준으로 초기화. /data/app 아래 DB 는 다음 push 에 날아갈 수 있음
+PERSIST = os.environ.get("FH_PERSIST", "/data/storage")
+APP_DIR = os.environ.get("FH_APP_DIR", "/data/app")
+
 POLL = int(os.environ["POLL_INTERVAL_SEC"])
 URGENT = int(os.environ["URGENT_INTERVAL_SEC"])
 DRY = os.environ.get("FH_DRY_RUN") == "1"
@@ -70,7 +74,106 @@ def run(*args, timeout=None):
         return -1
 
 
+def _writable(d):
+    try:
+        os.makedirs(d, exist_ok=True)
+        t = os.path.join(d, ".fh_write_test")
+        with open(t, "w") as f:
+            f.write("x")
+        os.remove(t)
+        return True
+    except Exception as e:
+        log(f"[저장소] {d} 쓰기 불가: {type(e).__name__} {e}")
+        return False
+
+
+def _db_stat(path):
+    try:
+        c = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        n, last = c.execute("SELECT count(*), max(published_at) FROM published").fetchone()
+        c.close()
+        return n or 0, last or 0
+    except Exception:
+        return -1, 0
+
+
+def probe_persistence():
+    # 재시작/배포마다 한 줄씩 남김. 줄 수가 이어지면 그 경로는 배포 넘어 살아남은 것
+    stamp = datetime.datetime.now(KST).strftime("%m-%d %H:%M:%S")
+    for d in sorted({PERSIST, STORAGE, os.path.join(APP_DIR, "storage")}):
+        f = os.path.join(d, ".fh_boot_log")
+        prev = []
+        try:
+            with open(f) as fh:
+                prev = fh.read().split()
+        except FileNotFoundError:
+            pass
+        except Exception as e:
+            log(f"[영속확인] {d} 읽기 실패: {e}")
+        try:
+            os.makedirs(d, exist_ok=True)
+            with open(f, "a") as fh:
+                fh.write(stamp.replace(" ", "_") + "\n")
+            log(f"[영속확인] {d}: 이전 기동 {len(prev)}회 기록 남아 있음 (처음 {prev[0] if prev else '-'})")
+        except Exception as e:
+            log(f"[영속확인] {d}: 기록 불가 {type(e).__name__} {e}")
+
+
+def migrate_db():
+    # DB 가 /data/app 아래면 /data/storage 로 복사해서 씀. 원본은 안 지움, 기존 대상도 덮어쓰지 않음
+    if os.environ.get("FH_AUTO_MIGRATE", "1") != "1":
+        return
+    if not os.path.abspath(DB).startswith(APP_DIR + "/"):
+        return
+    target = os.path.join(PERSIST, "botstate.sqlite3")
+    if not os.path.exists(DB):
+        # 배포로 /data/app 쪽이 지워진 경우. 환경변수는 옛 경로 그대로라 여기서 갈아탐
+        if os.path.exists(target):
+            log(f"[이전] {DB} 없음 (배포로 초기화된 듯). {target} 사용")
+            _switch(target)
+        return
+    if not _writable(PERSIST):
+        log(f"[이전] {PERSIST} 못 씀. {DB} 그대로 사용 (다음 배포에 지워질 수 있음)")
+        return
+    src_n, src_last = _db_stat(DB)
+    if os.path.exists(target):
+        dst_n, dst_last = _db_stat(target)
+        if dst_n >= 0 and dst_last >= src_last:
+            log(f"[이전] {target} 이미 있음 (발행 {dst_n}건). 그쪽 사용")
+            _switch(target)
+            return
+        # 대상이 더 오래됐으면 옆으로 치워두고 새로 복사
+        aside = f"{target}.old-{int(time.time())}"
+        os.rename(target, aside)
+        log(f"[이전] 기존 {target} 가 더 오래됨 -> {aside} 로 보관")
+    tmp = target + ".tmp"
+    src, dst = sqlite3.connect(DB), sqlite3.connect(tmp)
+    src.backup(dst)
+    ok = dst.execute("PRAGMA integrity_check").fetchone()[0]
+    src.close(), dst.close()
+    n, _ = _db_stat(tmp)
+    if ok != "ok" or n != src_n:
+        log(f"[이전] 검증 실패 integrity={ok} 발행 {n}/{src_n}. 원래 경로 유지")
+        os.remove(tmp)
+        return
+    os.rename(tmp, target)
+    log(f"[이전] {DB} -> {target} 복사 완료 (발행 {n}건, integrity ok). 원본은 그대로 둠")
+    _switch(target)
+
+
+def _switch(target):
+    global DB, STORAGE, TOPICS
+    DB = target
+    STORAGE = os.path.dirname(target)
+    TOPICS = os.path.join(STORAGE, "topics.json")
+    os.environ["DB_PATH"] = DB
+    os.environ["TOPICS_FILE"] = TOPICS
+    os.environ["PREFILTER_AUDIT_FILE"] = os.path.join(STORAGE, "prefilter_audit.jsonl")
+
+
 def prepare():
+    probe_persistence()
+    migrate_db()
     os.makedirs(STORAGE, exist_ok=True)
     if not os.path.exists(DB) and os.environ.get("ALLOW_EMPTY_DB") != "1":
         log(f"[중단] {DB} 없음. Files 탭으로 기존 DB 먼저 올릴 것 (빈 DB 면 재발행 폭탄)")
